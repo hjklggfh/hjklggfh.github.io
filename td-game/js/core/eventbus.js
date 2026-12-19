@@ -1,35 +1,47 @@
-/**
- * Simple publish/subscribe event bus.
- * Used throughout the game for decoupled communication.
- */
-class EventBus {
-    constructor() {
-        this._listeners = {};
-    }
+(function (root) {
+    'use strict';
+    const TD = (root.TD = root.TD || {});
 
-    on(event, callback) {
-        if (!this._listeners[event]) this._listeners[event] = [];
-        this._listeners[event].push(callback);
-    }
+    class EventBus {
+        constructor() {
+            this._listeners = new Map();
+        }
 
-    off(event, callback) {
-        const list = this._listeners[event];
-        if (!list) return;
-        const idx = list.indexOf(callback);
-        if (idx !== -1) list.splice(idx, 1);
-    }
+        on(event, fn) {
+            if (!this._listeners.has(event)) {
+                this._listeners.set(event, new Set());
+            }
+            this._listeners.get(event).add(fn);
+            return () => this.off(event, fn);
+        }
 
-    emit(event, ...args) {
-        const list = this._listeners[event];
-        if (!list) return;
-        for (const cb of list) {
-            try { cb(...args); } catch (e) { console.error(`[EventBus] ${event} handler error:`, e); }
+        once(event, fn) {
+            const wrapper = (...args) => {
+                this.off(event, wrapper);
+                fn(...args);
+            };
+            return this.on(event, wrapper);
+        }
+
+        off(event, fn) {
+            const set = this._listeners.get(event);
+            if (!set) return;
+            set.delete(fn);
+            if (set.size === 0) this._listeners.delete(event);
+        }
+
+        emit(event, payload) {
+            const set = this._listeners.get(event);
+            if (!set || set.size === 0) return;
+            for (const fn of Array.from(set)) {
+                fn(payload);
+            }
+        }
+
+        clear() {
+            this._listeners.clear();
         }
     }
 
-    clear() {
-        this._listeners = {};
-    }
-}
-
-const Events = new EventBus();
+    TD.EventBus = EventBus;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

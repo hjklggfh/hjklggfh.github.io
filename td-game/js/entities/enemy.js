@@ -1,180 +1,363 @@
-/**
- * Enemy entity that walks along a BezierPath.
- * Boss enemies have a healing aura that periodically heals nearby allies.
- */
-class Enemy {
-    /**
-     * @param {object} data - EnemyData from GameConfig.enemies
-     * @param {BezierPath} path
-     * @param {boolean} [isBoss=false]
-     */
-    constructor(data, path, isBoss = false) {
-        this.data = data;
-        this.path = path;
-        this.progress = 0;          // 0..1
-        this.hp = data.maxHP;
-        this.maxHP = data.maxHP;
-        this.baseSpeed = data.moveSpeed;
-        this.currentSpeed = data.moveSpeed;
-        this.armor = data.armor;
-        this.alive = true;
-        this.reachedEnd = false;
+(function (root) {
+    'use strict';
+    const TD = (root.TD = root.TD || {});
 
-        // Boss flag
-        this.isBoss = isBoss;
+    let nextEnemyId = 1;
 
-        // Slow effect state
-        this._slowFactor = 1;
-        this._slowTimer = 0;
+    class Enemy {
+        constructor(enemyId, path, pathIndex, options = {}) {
+            const def = TD.ENEMIES[enemyId] || TD.ENEMIES.slime;
+            this.id = nextEnemyId++;
+            this.enemyId = def.id;
+            this.def = def;
+            this.name = def.name;
+            this.path = path;
+            this.pathIndex = pathIndex;
 
-        // Position (world coords)
-        this.x = 0;
-        this.y = 0;
+            const hpMult = options.hpMult || 1;
+            const speedMult = options.speedMult || 1;
+            const bonusArmor = options.bonusArmor || 0;
+            const goldMult = options.goldMult || 1;
 
-        // Visual
-        this.radius = data.radius || 10;
-        this.color = data.color;
-        this.icon = data.icon;
+            this.maxHP = Math.max(10, Math.round(def.maxHP * hpMult));
+            this.hp = this.maxHP;
+            this.maxShield = def.shield > 0 ? Math.round(def.shield * Math.pow(hpMult, 0.85)) : 0;
+            this.shield = this.maxShield;
+            this.shieldRegenDelay = def.shieldRegenDelay || 0;
+            this.shieldRegenRate = (def.shieldRegenRate || 0) * Math.pow(hpMult, 0.7);
+            this.sinceLastDamaged = 0;
 
-        // Rewards
-        this.goldReward = data.goldReward;
-        this.hpLeakCost = data.hpLeakCost;
+            this.baseSpeed = def.speed * speedMult;
+            this.currentSpeed = this.baseSpeed;
+            this.baseArmor = def.armor + bonusArmor;
+            this.goldReward = Math.max(2, Math.round(def.gold * goldMult));
+            this.leakDamage = def.leakDamage;
+            this.radius = def.radius;
 
-        // Flags
-        this.isFlying = data.isFlying;
-        this.isImmuneToSlow = data.isImmuneToSlow;
+            this.isFlying = !!def.isFlying;
+            this.isBoss = !!def.isBoss;
+            this.slowResist = def.slowResist || 0;
 
-        // Effects
-        this.activeEffects = [];
+            // 沿弧长推进（严格等速）
+            this.distance = options.startDistance || 0;
+            this.progress = path.totalLength > 0 ? this.distance / path.totalLength : 0;
+            const p = path.getPointAtDistance(this.distance);
+            this.x = p.x;
+            this.y = p.y;
+            this.dirX = p.dx;
+            this.dirY = p.dy;
+            this.angle = Math.atan2(p.dy, p.dx);
 
-        // Boss healing aura (only active if isBoss)
-        this._healTimer = 0;
-        this.healRadius = GameConfig.endless.bossHealRadius;
-        this.healPercent = GameConfig.endless.bossHealPercent;
-        this.healInterval = GameConfig.endless.bossHealInterval;
-        this._healPulseAlpha = 0;
-    }
+            // 略微横向错开偏移，避免集群怪物完全重叠成一团
+            this.laneOffset = options.laneOffset !== undefined
+                ? options.laneOffset
+                : (Math.random() - 0.5) * (this.isBoss ? 0 : 12);
 
-    /** Called each frame by Game. All enemies array is passed for boss healing lookup. */
-    update(dt, allEnemies = null) {
-        if (!this.alive) return;
+            this.alive = true;
+            this.leaked = false;
+            this.killedByTower = null;
 
-        // Check reached end
-        if (this.progress >= 1) {
-            if (!this.reachedEnd) {
-                this.reachedEnd = true;
+            // 状态效果
+            this.slowPower = 0;
+            this.slowTimer = 0;
+            this.enhancedChill = false;
+
+            this.freezeTimer = 0;
+            this.stunTimer = 0;
+
+            this.burnDps = 0;
+            this.burnTimer = 0;
+            this.burnSource = null;
+            this.burnDetonate = null; // { radius, damage }
+            this._burnTickAcc = 0;
+
+            this.armorShred = 0;
+            this.armorShredTimer = 0;
+
+            // 动画 & 技能状态
+            this.animTime = Math.random() * 10;
+            this.hitFlash = 0;
+            this.healTimer = def.healInterval ? def.healInterval * 0.6 : 0;
+            this.healPulse = 0;
+            this.bossSkillTimer = def.bossSkillInterval ? def.bossSkillInterval * 0.75 : 0;
+            this.bossCastPulse = 0;
+
+            // 更新初始视觉位置
+            this._syncPosition();
+        }
+
+        _syncPosition() {
+            const pt = this.path.getPointAtDistance(this.distance);
+            this.dirX = pt.dx;
+            this.dirY = pt.dy;
+            this.angle = Math.atan2(pt.dy, pt.dx);
+            // 法向偏移
+            const nx = -pt.dy;
+            const ny = pt.dx;
+            this.x = pt.x + nx * this.laneOffset;
+            this.y = pt.y + ny * this.laneOffset;
+            this.progress = this.path.totalLength > 0 ? Math.min(1, this.distance / this.path.totalLength) : 1;
+        }
+
+        getHPPercent() {
+            return this.maxHP > 0 ? Math.max(0, this.hp / this.maxHP) : 0;
+        }
+
+        getShieldPercent() {
+            return this.maxShield > 0 ? Math.max(0, this.shield / this.maxShield) : 0;
+        }
+
+        getEffectiveArmor() {
+            return Math.max(0, this.baseArmor - (this.armorShredTimer > 0 ? this.armorShred : 0));
+        }
+
+        isChilled() {
+            return this.slowTimer > 0 && this.slowPower > 0;
+        }
+
+        isFrozen() {
+            return this.freezeTimer > 0;
+        }
+
+        isStunned() {
+            return this.stunTimer > 0;
+        }
+
+        isBurning() {
+            return this.burnTimer > 0 && this.burnDps > 0;
+        }
+
+        applySlow(power, duration, enhanced = false) {
+            if (!this.alive) return;
+            if (this.def.immuneSlowWhileShielded && this.shield > 0) return;
+            const effectivePower = power * (1 - this.slowResist);
+            if (effectivePower > this.slowPower || this.slowTimer <= 0) {
+                this.slowPower = Math.max(this.slowPower, effectivePower);
+            }
+            this.slowTimer = Math.max(this.slowTimer, duration);
+            if (enhanced) this.enhancedChill = true;
+        }
+
+        applyFreeze(duration) {
+            if (!this.alive) return;
+            const eff = this.isBoss ? duration * 0.45 : duration;
+            this.freezeTimer = Math.max(this.freezeTimer, eff);
+            this.slowTimer = Math.max(this.slowTimer, eff + 1.8);
+            this.slowPower = Math.max(this.slowPower, 0.42 * (1 - this.slowResist));
+        }
+
+        applyStun(duration) {
+            if (!this.alive) return;
+            const eff = this.isBoss ? duration * 0.35 : duration;
+            this.stunTimer = Math.max(this.stunTimer, eff);
+        }
+
+        applyBurn(dps, duration, sourceTower = null, detonateSpec = null) {
+            if (!this.alive) return;
+            if (dps >= this.burnDps) {
+                this.burnDps = dps;
+                this.burnSource = sourceTower;
+            }
+            this.burnTimer = Math.max(this.burnTimer, duration);
+            if (detonateSpec) {
+                this.burnDetonate = detonateSpec;
+            }
+        }
+
+        applyArmorShred(amount, duration) {
+            if (!this.alive) return;
+            this.armorShred = Math.max(this.armorShred, amount);
+            this.armorShredTimer = Math.max(this.armorShredTimer, duration);
+        }
+
+        grantShield(amount) {
+            if (!this.alive || amount <= 0) return;
+            this.maxShield = Math.max(this.maxShield, this.shield + amount);
+            this.shield = Math.min(this.maxShield, this.shield + amount);
+        }
+
+        heal(amount) {
+            if (!this.alive || amount <= 0) return 0;
+            const actual = Math.min(this.maxHP - this.hp, amount);
+            this.hp += actual;
+            return actual;
+        }
+
+        receiveDamage(amount, options = {}) {
+            if (!this.alive || amount <= 0) return 0;
+            this.sinceLastDamaged = 0;
+            this.hitFlash = Math.max(this.hitFlash, 0.11);
+
+            let remaining = amount;
+            let totalDealt = 0;
+
+            if (this.shield > 0) {
+                const shieldMult = options.shieldMult || 1;
+                const shieldDamage = remaining * shieldMult;
+                if (this.shield >= shieldDamage) {
+                    this.shield -= shieldDamage;
+                    totalDealt += shieldDamage;
+                    remaining = 0;
+                } else {
+                    totalDealt += this.shield;
+                    const usedRaw = this.shield / shieldMult;
+                    this.shield = 0;
+                    remaining = Math.max(0, remaining - usedRaw);
+                }
+            }
+
+            if (remaining > 0) {
+                const hpLoss = Math.min(this.hp, remaining);
+                this.hp -= hpLoss;
+                totalDealt += hpLoss;
+            }
+
+            if (this.hp <= 0) {
+                this.hp = 0;
                 this.alive = false;
-                Events.emit('enemyLeaked', this, this.hpLeakCost);
+                this.killedByTower = options.sourceTower || null;
             }
-            return;
+            return totalDealt;
         }
 
-        // Update slow
-        if (this._slowTimer > 0) {
-            this._slowTimer -= dt;
-            if (this._slowTimer <= 0) {
-                this._slowFactor = 1;
+        update(dt, engine) {
+            if (!this.alive) return;
+            this.animTime += dt;
+            this.sinceLastDamaged += dt;
+            if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt);
+            if (this.healPulse > 0) this.healPulse = Math.max(0, this.healPulse - dt * 2.2);
+            if (this.bossCastPulse > 0) this.bossCastPulse = Math.max(0, this.bossCastPulse - dt * 1.6);
+
+            // 状态计时衰减
+            if (this.slowTimer > 0) {
+                this.slowTimer -= dt;
+                if (this.slowTimer <= 0) {
+                    this.slowTimer = 0;
+                    this.slowPower = 0;
+                    this.enhancedChill = false;
+                }
             }
-        }
-        this.currentSpeed = Math.min(this.baseSpeed * 1.5, this.baseSpeed * this._slowFactor);
-
-        // Update DoT effects
-        for (let i = this.activeEffects.length - 1; i >= 0; i--) {
-            const eff = this.activeEffects[i];
-            eff.remaining -= dt;
-            if (eff.type === 'dot') {
-                this.takeDamage(eff.dps * dt);
+            if (this.freezeTimer > 0) this.freezeTimer = Math.max(0, this.freezeTimer - dt);
+            if (this.stunTimer > 0) this.stunTimer = Math.max(0, this.stunTimer - dt);
+            if (this.armorShredTimer > 0) {
+                this.armorShredTimer -= dt;
+                if (this.armorShredTimer <= 0) {
+                    this.armorShredTimer = 0;
+                    this.armorShred = 0;
+                }
             }
-            if (eff.remaining <= 0) {
-                this.activeEffects.splice(i, 1);
+
+            // 护盾再生
+            if (
+                this.maxShield > 0 &&
+                this.shieldRegenRate > 0 &&
+                this.shield < this.maxShield &&
+                this.sinceLastDamaged >= this.shieldRegenDelay
+            ) {
+                this.shield = Math.min(this.maxShield, this.shield + this.shieldRegenRate * dt);
             }
-        }
 
-        // Boss healing aura
-        if (this.isBoss && allEnemies && allEnemies.length > 0) {
-            this._healTimer -= dt;
-            if (this._healTimer <= 0) {
-                this._healTimer = this.healInterval;
-                this._healAura(allEnemies);
+            // 灼烧 DoT（固定 0.25s 结算一次，帧率完全无关且跳字清爽）
+            if (this.burnTimer > 0 && this.burnDps > 0) {
+                this.burnTimer -= dt;
+                this._burnTickAcc += dt;
+                while (this._burnTickAcc >= 0.25 && this.alive) {
+                    this._burnTickAcc -= 0.25;
+                    const tickDmg = this.burnDps * 0.25;
+                    const dealt = this.receiveDamage(tickDmg, {
+                        sourceTower: this.burnSource,
+                        damageCategory: 'fire',
+                        silent: true
+                    });
+                    if (this.burnSource && dealt > 0) {
+                        this.burnSource.totalDamage += dealt;
+                    }
+                    if (!this.alive) {
+                        engine.handleEnemyKilled(this);
+                        return;
+                    }
+                }
+                if (this.burnTimer <= 0) {
+                    this.burnTimer = 0;
+                    this.burnDps = 0;
+                    this.burnSource = null;
+                    this.burnDetonate = null;
+                    this._burnTickAcc = 0;
+                }
             }
-            // Decay pulse alpha
-            this._healPulseAlpha = Math.max(0, this._healPulseAlpha - dt * 2);
-        }
 
-        // Move along path
-        const dist = this.currentSpeed * dt;
-        if (this.path.totalLength > 0) {
-            this.progress += dist / this.path.totalLength;
-        }
-        this.progress = Math.min(1, this.progress);
-
-        const pos = this.path.getPositionAt(this.progress);
-        this.x = pos.x;
-        this.y = pos.y;
-    }
-
-    /** Boss heals nearby enemies within healRadius. */
-    _healAura(allEnemies) {
-        let healedAny = false;
-        for (const enemy of allEnemies) {
-            if (enemy === this || !enemy.alive) continue;
-            const dx = enemy.x - this.x;
-            const dy = enemy.y - this.y;
-            const dist = Math.sqrt(dx * dx + dy * dy);
-            if (dist <= this.healRadius) {
-                const healAmount = enemy.maxHP * this.healPercent;
-                enemy.hp = Math.min(enemy.maxHP, enemy.hp + healAmount);
-                healedAny = true;
+            // 圣愈祭司周期群体治疗（冻结/眩晕时无法施法）
+            if (this.def.healInterval && !this.isFrozen() && !this.isStunned()) {
+                this.healTimer -= dt;
+                if (this.healTimer <= 0) {
+                    this.healTimer = this.def.healInterval;
+                    let healedCount = 0;
+                    const rSq = this.def.healRadius * this.def.healRadius;
+                    for (const ally of engine.enemies) {
+                        if (!ally.alive || ally === this) continue;
+                        if (TD.MathUtil.distSq(this.x, this.y, ally.x, ally.y) <= rSq) {
+                            const amount = ally.heal(ally.maxHP * this.def.healPercent);
+                            if (amount > 0.5) healedCount++;
+                        }
+                    }
+                    if (healedCount > 0) {
+                        this.healPulse = 1.0;
+                        engine.events.emit('enemyHealAura', { x: this.x, y: this.y, radius: this.def.healRadius });
+                    }
+                }
             }
+
+            // Boss 技能：战吼护盾 + 震地冲击
+            if (this.isBoss && !this.isFrozen() && !this.isStunned()) {
+                this.bossSkillTimer -= dt;
+                if (this.bossSkillTimer <= 0) {
+                    this.bossSkillTimer = this.def.bossSkillInterval || 6.5;
+                    this.bossCastPulse = 1.0;
+                    const auraSq = (this.def.bossAuraRadius || 155) ** 2;
+                    for (const ally of engine.enemies) {
+                        if (!ally.alive) continue;
+                        if (TD.MathUtil.distSq(this.x, this.y, ally.x, ally.y) <= auraSq) {
+                            ally.grantShield(ally === this ? this.def.bossShieldGrant * 1.4 : this.def.bossShieldGrant);
+                        }
+                    }
+                    // 对极近距离的炮塔造成轻度震荡伤害
+                    const shockR = this.def.bossShockRadius || 135;
+                    const shockSq = shockR * shockR;
+                    for (const tower of engine.towers) {
+                        if (!tower.alive) continue;
+                        if (TD.MathUtil.distSq(this.x, this.y, tower.x, tower.y) <= shockSq) {
+                            tower.takeDamage(this.def.bossShockDamage || 24, engine);
+                        }
+                    }
+                    engine.events.emit('bossSkillCast', {
+                        x: this.x,
+                        y: this.y,
+                        radius: this.def.bossAuraRadius || 155
+                    });
+                }
+            }
+
+            // 位移推进
+            if (this.isFrozen() || this.isStunned()) {
+                this.currentSpeed = 0;
+            } else {
+                const slowMult = 1 - TD.MathUtil.clamp(this.slowPower, 0, 0.72);
+                this.currentSpeed = this.baseSpeed * slowMult;
+                this.distance += this.currentSpeed * dt;
+            }
+
+            if (this.distance >= this.path.totalLength) {
+                this.distance = this.path.totalLength;
+                this._syncPosition();
+                this.leaked = true;
+                this.alive = false;
+                engine.handleEnemyLeaked(this);
+                return;
+            }
+
+            this._syncPosition();
         }
-        if (healedAny) {
-            this._healPulseAlpha = 1.0;
-        }
     }
 
-    takeDamage(baseDamage, ignoreArmor) {
-        if (!this.alive) return;
-
-        var effective = ignoreArmor ? baseDamage : Math.max(1, baseDamage - this.armor);
-        this.hp -= effective;
-
-        if (this.hp <= 0) {
-            this.hp = 0;
-            this.die();
-        }
-    }
-
-    /** Heal by a flat amount (used by boss aura). Can be called externally. */
-    heal(amount) {
-        if (!this.alive) return;
-        this.hp = Math.min(this.maxHP, this.hp + amount);
-    }
-
-    applySlow(factor, duration) {
-        if (this.isImmuneToSlow) return;
-        this._slowFactor = Math.min(this._slowFactor, factor);
-        this._slowTimer = Math.max(this._slowTimer, duration);
-    }
-
-    applyDot(dps, duration) {
-        this.activeEffects.push({ type: 'dot', dps, remaining: duration });
-    }
-
-    die() {
-        if (!this.alive) return;
-        this.alive = false;
-        // Bomber explosion
-        if (this.data.explodesOnDeath) {
-            Events.emit('enemyExploded', this, this.data.explosionRadius, this.data.explosionDamage);
-        }
-        Events.emit('enemyDied', this, this.goldReward);
-    }
-
-    getDistanceToEnd() {
-        return this.path.getRemainingDistance(this.progress);
-    }
-
-    getHPPercent() {
-        return this.hp / this.maxHP;
-    }
-}
+    TD.Enemy = Enemy;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -2,70 +2,93 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>炮台图鉴 - 保卫萝卜</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>战术图鉴 - 圣萝卜守卫战</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{background:linear-gradient(135deg,#0f0c29,#302b63,#24243e);min-height:100vh;font-family:Segoe UI,sans-serif;color:#fff;padding:20px}
-h1{text-align:center;font-size:32px;background:linear-gradient(90deg,#ffd700,#ff6b6b,#4ecdc4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
-.note{text-align:center;color:#ffd700;font-size:13px;margin-bottom:20px;background:rgba(255,200,0,0.1);padding:8px;border-radius:8px;max-width:700px;margin-left:auto;margin-right:auto}
-.tower-card{max-width:960px;margin:24px auto;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:24px}
-h2{font-size:24px;margin-bottom:4px}
-.desc{color:#aaa;font-size:14px;margin-bottom:16px}
-table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
-th{background:rgba(255,255,255,0.1);padding:8px 10px;text-align:left}
-td{padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.06)}
-tr:hover td{background:rgba(255,255,255,0.03)}
-.back-btn{display:inline-block;background:rgba(255,255,255,0.1);color:#fff;text-decoration:none;padding:8px 20px;border-radius:8px;margin:20px 0;font-size:14px}
-.back-btn:hover{background:rgba(255,255,255,0.2)}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    background: radial-gradient(circle at 30% 20%, #162436, #070d16);
+    min-height: 100vh;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #f8fafc;
+    padding: 28px 20px 60px;
+}
+.container { max-width: 1020px; margin: 0 auto; }
+h1 {
+    text-align: center;
+    font-size: 34px;
+    background: linear-gradient(90deg, #fde047, #fb923c, #4ade80);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 8px;
+}
+.subtitle { text-align: center; color: #94a3b8; font-size: 14px; margin-bottom: 26px; }
+h2.section-title { font-size: 22px; color: #fde047; margin: 28px 0 14px; }
+.card {
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+}
+.card-title { font-size: 20px; font-weight: 800; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+.desc { color: #cbd5e1; font-size: 13px; margin-bottom: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { background: rgba(255, 255, 255, 0.08); padding: 8px 10px; text-align: left; color: #e2e8f0; }
+td { padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.branches { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.branch-box { background: rgba(255, 255, 255, 0.04); border-radius: 10px; padding: 10px 12px; border-left: 3px solid #fde047; font-size: 12px; }
+.nav-links { text-align: center; margin-top: 28px; display: flex; justify-content: center; gap: 12px; }
+.btn { display: inline-block; padding: 10px 22px; border-radius: 10px; background: rgba(56, 189, 248, 0.2); border: 1px solid rgba(56, 189, 248, 0.5); color: #fff; text-decoration: none; font-weight: 700; }
+.btn:hover { background: rgba(56, 189, 248, 0.35); }
 </style>
 </head>
 <body>
-<h1>🗼 炮台图鉴 · 👾 怪物图鉴</h1>
-<div class="note">📋 数据来源：js/data/data.js · 修改后刷新页面即可同步</div>
-<div id="tower-section"></div>
-<div id="monster-section"></div>
-<div style="text-align:center;padding:30px"><a href="../../index.html" class="back-btn">🏠 返回主菜单</a></div>
-<script src="../js/data/data.js"></script>
+<div class="container">
+    <h1>📖 圣萝卜守卫战 · 完整战术数据图鉴</h1>
+    <p class="subtitle">数据动态同步自 js/data/towers.js 与 js/data/enemies.js</p>
+    <h2 class="section-title">🗼 防御塔（Lv1~Lv3 + Lv4 双觉醒分支）</h2>
+    <div id="tower-section"></div>
+    <h2 class="section-title">👾 怪物军团一览</h2>
+    <div class="card" id="monster-section"></div>
+    <div class="nav-links">
+        <a href="../td-game.html" class="btn">⚔️ 进入塔防游戏</a>
+        <a href="../../index.html" class="btn">🏠 返回游戏中心</a>
+    </div>
+</div>
+<script src="../js/core/constants.js"></script>
+<script src="../js/data/towers.js"></script>
+<script src="../js/data/enemies.js"></script>
 <script>
-(function(){
-var cfg=GameConfig;
-var th="";
-var keys=Object.keys(cfg.towers);
-for(var ti=0;ti<keys.length;ti++){
- var t=cfg.towers[keys[ti]];
- var desc=t.description||"";
- if(t.hasSplash)desc+=" · 溅射"+t.splashRadius+"px"+(t.splashDamage?"("+t.splashDamage+"伤害)":"");
- if(t.isPenetrating)desc+=" · 穿透";
- if(t.appliesSlow)desc+=" · 减速"+Math.round((1-t.slowFactor)*100)+"%";
- if(t.isBeam)desc+=" · 激光束";
- if(t.isAOE)desc+=" · AOE灼伤";
- if(t.isPulseAOE)desc+=" · 脉冲"+t.pulseRadius+"px";
- if(t.prioritizeBoss)desc+=" · 优先Boss";
- var baseHP=t.towerHP||30;
- th+="<div class=\"tower-card\"><h2 style=\"color:"+t.color+"\">"+t.icon+" "+t.name+"</h2><div class=\"desc\">"+desc+"</div>";
- th+="<table><tr><th>Lv</th><th>射程</th><th>攻速</th><th>伤害</th><th>HP</th><th>升级费</th><th>售出价</th></tr>";
- for(var l=0;l<t.levels.length;l++){
-  var lv=t.levels[l];
-  var hp=Math.round(baseHP*Math.pow(1.2,l));
-  th+="<tr><td>Lv"+(l+1)+"</td><td>"+lv.range+"</td><td>"+lv.fireRate+"</td><td>"+lv.damage+"</td><td>"+hp+"</td><td>"+(lv.upgradeCost>0?lv.upgradeCost:"—")+"</td><td>"+lv.sellValue+"</td></tr>";
- }
- th+="</table></div>";
-}
-document.getElementById("tower-section").innerHTML=th;
-var mh="<h2 style=\"color:#ffd700;margin:20px 0\">👾 怪物一览</h2>";
-mh+="<table><tr><th>图标</th><th>名称</th><th>HP</th><th>速度</th><th>护甲</th><th>金币</th><th>漏怪</th><th>特殊</th></tr>";
-var ekeys=Object.keys(cfg.enemies);
-for(var ei=0;ei<ekeys.length;ei++){
- var e=cfg.enemies[ekeys[ei]];
- var tags=[];
- if(e.isFlying)tags.push("飞行");
- if(e.isImmuneToSlow)tags.push("免疫减速");
- if(e.explodesOnDeath)tags.push("爆炸("+e.explosionRadius+"px)");
- if(e.id==="boss")tags.push("治疗光环");
- mh+="<tr><td>"+e.icon+"</td><td>"+e.name+"</td><td>"+e.maxHP+"</td><td>"+e.moveSpeed+"</td><td>"+e.armor+"</td><td>"+e.goldReward+"</td><td>"+e.hpLeakCost+"</td><td>"+(tags.length?tags.join(" · "):"—")+"</td></tr>";
-}
-mh+="</table>";
-document.getElementById("monster-section").innerHTML=mh;
+(function () {
+    const tSec = document.getElementById('tower-section');
+    tSec.innerHTML = TD.TOWER_ORDER.map((tid) => {
+        const t = TD.TOWERS[tid];
+        const rows = t.levels.map((lv) => {
+            const pwr = t.attackType === 'beam' ? `${lv.dps} → ${Math.round(lv.dps * lv.rampMaxMult)} DPS` : lv.damage;
+            const rate = t.attackType === 'beam' ? '持续聚能' : `${lv.fireRate}/s`;
+            return `<tr><td>Lv.${lv.level}</td><td>${pwr}</td><td>${rate}</td><td>${lv.range}</td><td>🪙 ${lv.upgradeCost}</td></tr>`;
+        }).join('');
+        const bA = t.branches.A;
+        const bB = t.branches.B;
+        return `
+            <div class="card" style="border-left: 4px solid ${t.color}">
+                <div class="card-title"><span style="color:${t.color}">${t.name}（${t.role}）</span><span style="color:#fde047;font-size:15px">造价 🪙 ${t.cost}</span></div>
+                <div class="desc">${t.summary} — <i>${t.synergyHint}</i></div>
+                <table><tr><th>等级</th><th>基础威力</th><th>攻速</th><th>射程</th><th>升下一级费用</th></tr>${rows}</table>
+                <div class="branches">
+                    <div class="branch-box" style="border-color:${bA.color}"><b style="color:${bA.color}">★ Lv4 分支A · ${bA.name}（🪙${bA.cost}）</b><br>${bA.shortDesc}</div>
+                    <div class="branch-box" style="border-color:${bB.color}"><b style="color:${bB.color}">★ Lv4 分支B · ${bB.name}（🪙${bB.cost}）</b><br>${bB.shortDesc}</div>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    const mRows = TD.ENEMY_BESTIARY_ORDER.map((eid) => {
+        const e = TD.ENEMIES[eid];
+        return `<tr><td style="color:${e.color};font-weight:800">${e.name}</td><td>${e.role}</td><td>${e.maxHP}</td><td>${e.shield || '—'}</td><td>${e.armor}</td><td>${e.speed}</td><td>🪙 ${e.gold}</td><td>-${e.leakDamage}❤</td><td>${e.summary}</td></tr>`;
+    }).join('');
+    document.getElementById('monster-section').innerHTML = `<table><tr><th>名称</th><th>定位</th><th>生命</th><th>护盾</th><th>护甲</th><th>移速</th><th>赏金</th><th>漏怪</th><th>机制说明</th></tr>${mRows}</table>`;
 })();
 </script>
 </body>

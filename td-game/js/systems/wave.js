@@ -1,175 +1,329 @@
-/**
- * WaveManager - handles wave progression and enemy spawning.
- * Supports both predefined waves and dynamically pushed endless waves.
- */
-class WaveManager {
-    constructor(path) {
-        this.path = path;
-        this.waves = [...GameConfig.waves]; // shallow copy
-        this.currentWaveIndex = -1;
-        this.enemiesAlive = 0;
-        this.isSpawning = false;
-        this.waveActive = false;
+(function (root) {
+    'use strict';
+    const TD = (root.TD = root.TD || {});
 
-        this._spawnQueue = [];
-        this._spawnTimer = 0;
-        this._spawnIndex = 0;
-        this._entryIndex = 0;
-        this._preDelay = 0;
-        this._interWaveTimer = 0;
-        this._waitingForClear = false;
+    /**
+     * 波次调度器：
+     * - 支持战役预设波次 & 智能无尽波次生成器
+     * - 支持多路径（自动在双路交替或指定 pathIndex 出怪）
+     * - 支持波次间隙倒计时、提前抢波奖赏、下波怪物阵容预告
+     */
+    class WaveSystem {
+        constructor(engine) {
+            this.engine = engine;
+            this.mode = 'campaign'; // 'campaign' | 'endless'
+            this.currentWave = 0;   // 1-indexed when started
+            this.totalCampaignWaves = 0;
 
-        // Total waves: predefined count, but can grow in endless mode
-        this._totalWaves = this.waves.length;
+            this.active = false;
+            this.spawningFinished = true;
+            this.spawnQueue = [];
+            this.waveElapsed = 0;
 
-        // Callback for generating next wave (used by endless mode)
-        this.onNeedNextWave = null;
-    }
+            this.intermissionTimer = 0;
+            this.intermissionDuration = 0;
 
-    startFirstWave() {
-        this.currentWaveIndex = -1;
-        this.startNextWave();
-    }
-
-    /** Push a procedurally generated wave for endless mode. */
-    pushEndlessWave(waveDef) {
-        this.waves.push(waveDef);
-        this._totalWaves = this.waves.length;
-    }
-
-    startNextWave() {
-        this.currentWaveIndex++;
-        if (this.currentWaveIndex >= this.waves.length) {
-            Events.emit('allWavesComplete');
-            return;
+            this.pendingWaveDef = null;
+            this.currentWaveDef = null;
+            this._altPathCursor = 0;
         }
 
-        const wave = this.waves[this.currentWaveIndex];
-        this.isSpawning = true;
-        this.waveActive = true;
-        this._spawnQueue = [];
-        this._entryIndex = 0;
-        this._spawnIndex = 0;
-        this._waitingForClear = false;
+        configure(mapDef, mode) {
+            this.mode = mode;
+            this.currentWave = 0;
+            this.totalCampaignWaves = mapDef.waves.length;
+            this.active = false;
+            this.spawningFinished = true;
+            this.spawnQueue = [];
+            this.waveElapsed = 0;
+            this.intermissionTimer = 0;
+            this.intermissionDuration = 0;
+            this.currentWaveDef = null;
+            this.pendingWaveDef = this._getWaveDef(1);
+        }
 
-        // Build spawn queue from wave entries
-        for (const entry of wave.entries) {
-            const baseData = GameConfig.enemies[entry.enemyId];
-            if (!baseData) {
-                console.warn(`[WaveManager] Unknown enemy type: ${entry.enemyId}`);
-                continue;
+        _getWaveDef(waveNum) {
+            const mapDef = this.engine.mapDef;
+            if (this.mode === 'campaign') {
+                if (waveNum < 1 || waveNum > mapDef.waves.length) return null;
+                return mapDef.waves[waveNum - 1];
             }
+            // 无尽模式：前6波借用地图精编前6波作为流畅开局，之后动态生成并按平滑曲线成长
+            if (waveNum <= Math.min(6, mapDef.waves.length)) {
+                return mapDef.waves[waveNum - 1];
+            }
+            return this._generateEndlessWave(waveNum);
+        }
 
-            // Clone and scale enemy data for endless mode AND per-wave scaling
-            var enemyData = Object.assign({}, baseData);
-            var waveNum = wave.waveNumber || this.currentWaveIndex + 1;
-            var wcfg = GameConfig.waveScaling || {};
+        _generateEndlessWave(waveNum) {
+            const cfg = TD.ENDLESS_CONFIG;
+            const isBoss = waveNum % cfg.bossInterval === 0;
+            const over = waveNum - 6;
+            const hpScale = Math.pow(cfg.hpGrowthBase, over);
+            const speedScale = Math.min(cfg.maxSpeedMult, 1 + over * cfg.speedGrowthPerWave);
+            const bonusArmor = Math.floor(over / 4) * cfg.armorPer4Waves;
+            const goldMult = Math.max(cfg.goldDecayMin, 1 - over * 0.015);
+            const baseCount = 8 + Math.floor(waveNum * 0.9);
+            const groups = [];
 
-            // Apply global per-wave scaling (both normal and endless)
-            var hpScale = Math.pow(wcfg.hpPerWave || 1.06, waveNum - 1);
-            var spdScale = Math.pow(wcfg.speedPerWave || 1.015, waveNum - 1);
-            var armorBonus = Math.floor((waveNum - 1) / 3) * (wcfg.armorPer3Waves || 1);
-
-            enemyData.maxHP = Math.round(baseData.maxHP * hpScale);
-            enemyData.moveSpeed = Math.min(Math.round(baseData.moveSpeed * 1.5), Math.round(baseData.moveSpeed * spdScale));
-            enemyData.armor = baseData.armor + armorBonus;
-
-            // Apply additional endless-mode scaling on top
-            if (entry._hpScale) enemyData.maxHP = Math.round(enemyData.maxHP * entry._hpScale);
-            if (entry._speedScale) enemyData.moveSpeed = Math.min(Math.round(baseData.moveSpeed * 1.5), Math.round(enemyData.moveSpeed * entry._speedScale));
-            if (entry._armor !== undefined) enemyData.armor = entry._armor;
-
-            // Gold scales +10% per wave
-            enemyData.goldReward = Math.round(baseData.goldReward * (1 + (waveNum - 1) * 0.1));
-
-            // Boss flag
-            const isBoss = entry._isBoss === true;
-
-            for (let i = 0; i < entry.count; i++) {
-                this._spawnQueue.push({
-                    enemyData,
-                    interval: entry.interval,
-                    preDelay: (i === 0) ? entry.preDelay : 0,
-                    isBoss,
+            if (isBoss) {
+                const bossIndex = Math.floor(waveNum / cfg.bossInterval);
+                const bossCount = bossIndex >= 4 ? 2 : 1;
+                groups.push({
+                    enemyId: 'golem',
+                    count: 4 + bossIndex,
+                    interval: Math.max(0.75, 1.15 - bossIndex * 0.05),
+                    delay: 0,
+                    pathIndex: -1,
+                    hpMult: hpScale * 0.95,
+                    speedMult: speedScale,
+                    bonusArmor,
+                    goldMult
                 });
+                groups.push({
+                    enemyId: 'boss',
+                    count: bossCount,
+                    interval: 3.4,
+                    delay: 1.8,
+                    pathIndex: -1,
+                    hpMult: hpScale * (0.88 + bossIndex * 0.14),
+                    speedMult: Math.min(1.3, speedScale),
+                    bonusArmor: bonusArmor + bossIndex * 4,
+                    goldMult: 1
+                });
+                groups.push({
+                    enemyId: 'healer',
+                    count: Math.min(6, 2 + bossIndex),
+                    interval: 1.4,
+                    delay: 2.8,
+                    pathIndex: -1,
+                    hpMult: hpScale,
+                    speedMult: speedScale,
+                    bonusArmor,
+                    goldMult
+                });
+                groups.push({
+                    enemyId: 'shielder',
+                    count: Math.min(10, 4 + bossIndex),
+                    interval: 0.9,
+                    delay: 4.0,
+                    pathIndex: -1,
+                    hpMult: hpScale,
+                    speedMult: speedScale,
+                    bonusArmor,
+                    goldMult
+                });
+                return {
+                    name: `无尽魔王 #${bossIndex}`,
+                    isBossWave: true,
+                    reward: 130 + bossIndex * 30,
+                    interDelay: cfg.interWaveDelay + 2,
+                    groups
+                };
             }
+
+            // 轮换不同战术主题波，让无尽模式充满变化和刺激感
+            const themeMod = waveNum % 4;
+            if (themeMod === 1) {
+                // 疾风空军 + 分裂突袭
+                groups.push({ enemyId: 'bat', count: Math.round(baseCount * 0.9), interval: 0.36, delay: 0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'splitter', count: Math.round(baseCount * 0.45), interval: 0.85, delay: 2.0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'bomber', count: Math.max(3, Math.floor(waveNum * 0.32)), interval: 1.0, delay: 4.0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+            } else if (themeMod === 2) {
+                // 铁甲重坦 + 祭司推进
+                groups.push({ enemyId: 'golem', count: Math.round(baseCount * 0.48), interval: 1.0, delay: 0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'healer', count: Math.max(3, Math.floor(waveNum * 0.25)), interval: 1.35, delay: 1.5, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'shielder', count: Math.round(baseCount * 0.45), interval: 0.9, delay: 2.8, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+            } else if (themeMod === 3) {
+                // 爆破工兵 + 凝胶海
+                groups.push({ enemyId: 'splitter', count: Math.round(baseCount * 0.55), interval: 0.78, delay: 0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'bomber', count: Math.max(4, Math.floor(waveNum * 0.38)), interval: 0.9, delay: 1.6, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'slime', count: Math.round(baseCount * 0.95), interval: 0.34, delay: 3.0, pathIndex: -1, hpMult: hpScale * 1.15, speedMult: speedScale, bonusArmor, goldMult });
+            } else {
+                // 全兵种混合总攻
+                groups.push({ enemyId: 'shielder', count: Math.round(baseCount * 0.45), interval: 0.85, delay: 0, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'golem', count: Math.round(baseCount * 0.38), interval: 1.05, delay: 1.2, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'healer', count: Math.max(3, Math.floor(waveNum * 0.24)), interval: 1.3, delay: 2.4, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+                groups.push({ enemyId: 'bat', count: Math.round(baseCount * 0.75), interval: 0.36, delay: 3.6, pathIndex: -1, hpMult: hpScale, speedMult: speedScale, bonusArmor, goldMult });
+            }
+
+            return {
+                name: `无尽第 ${waveNum} 波`,
+                isBossWave: false,
+                reward: 70 + Math.min(100, waveNum * 4),
+                interDelay: cfg.interWaveDelay,
+                groups
+            };
         }
 
-        if (this._spawnQueue.length > 0) {
-            this._preDelay = this._spawnQueue[0].preDelay;
+        getNextWavePreview() {
+            const def = this.pendingWaveDef;
+            if (!def) return null;
+            const summary = new Map();
+            for (const g of def.groups) {
+                summary.set(g.enemyId, (summary.get(g.enemyId) || 0) + g.count);
+            }
+            return {
+                waveNumber: this.currentWave + 1,
+                name: def.name,
+                isBossWave: !!def.isBossWave,
+                enemies: Array.from(summary.entries()).map(([enemyId, count]) => ({
+                    enemyId,
+                    count,
+                    def: TD.ENEMIES[enemyId]
+                }))
+            };
         }
 
-        this._spawnTimer = 0;
+        canCallEarlyWave() {
+            return (
+                this.engine.state === TD.GameState.READY ||
+                this.engine.state === TD.GameState.INTERMISSION
+            ) && !!this.pendingWaveDef;
+        }
 
-        Events.emit('waveStarted', waveNum, this._totalWaves, wave.name);
-    }
+        getEarlyCallBonus() {
+            if (this.engine.state !== TD.GameState.INTERMISSION || this.intermissionTimer <= 0) {
+                return 0;
+            }
+            return Math.max(
+                TD.Balance.earlyWaveBonusMin,
+                Math.round(this.intermissionTimer * TD.Balance.earlyWaveBonusPerSec)
+            );
+        }
 
-    update(dt) {
-        if (!this.isSpawning) {
-            if (this._waitingForClear && GameConfig.autoAdvanceWaves) {
-                this._interWaveTimer -= dt;
-                if (this._interWaveTimer <= 0) {
-                    this._waitingForClear = false;
-                    if (this.onNeedNextWave) {
-                        this.onNeedNextWave();
-                    } else {
-                        this.startNextWave();
-                    }
+        startNextWave(isEarlyCall = false) {
+            if (!this.pendingWaveDef) return false;
+
+            let earlyBonus = 0;
+            if (isEarlyCall && this.engine.state === TD.GameState.INTERMISSION) {
+                earlyBonus = this.getEarlyCallBonus();
+                if (earlyBonus > 0) {
+                    this.engine.addGold(earlyBonus, { reason: 'early_wave' });
+                    this.engine.reduceSkillCooldowns(TD.Balance.earlyWaveCooldownReduce);
                 }
             }
-            return;
+
+            this.currentWave++;
+            this.currentWaveDef = this.pendingWaveDef;
+            this.pendingWaveDef = this._getWaveDef(this.currentWave + 1);
+
+            this.active = true;
+            this.spawningFinished = false;
+            this.waveElapsed = 0;
+            this.intermissionTimer = 0;
+            this.intermissionDuration = 0;
+            this.spawnQueue = [];
+
+            const numPaths = this.engine.paths.length;
+            const waveScale = this.mode === 'campaign' ? Math.pow(1.088, Math.max(0, this.currentWave - 1)) : 1;
+
+            for (const g of this.currentWaveDef.groups) {
+                for (let i = 0; i < g.count; i++) {
+                    const spawnTime = (g.delay || 0) + i * (g.interval || 0);
+                    let pathIdx = 0;
+                    if (numPaths > 1) {
+                        if (typeof g.pathIndex === 'number' && g.pathIndex >= 0 && g.pathIndex < numPaths) {
+                            pathIdx = g.pathIndex;
+                        } else {
+                            pathIdx = (this._altPathCursor++) % numPaths;
+                        }
+                    }
+                    this.spawnQueue.push({
+                        time: spawnTime,
+                        enemyId: g.enemyId,
+                        pathIndex: pathIdx,
+                        hpMult: (g.hpMult || 1) * waveScale,
+                        speedMult: g.speedMult || 1,
+                        bonusArmor: g.bonusArmor || 0,
+                        goldMult: g.goldMult || 1
+                    });
+                }
+            }
+            this.spawnQueue.sort((a, b) => a.time - b.time);
+
+            this.engine.state = TD.GameState.WAVE_ACTIVE;
+            this.engine.events.emit('waveStarted', {
+                waveNumber: this.currentWave,
+                totalWaves: this.mode === 'campaign' ? this.totalCampaignWaves : null,
+                name: this.currentWaveDef.name,
+                isBossWave: !!this.currentWaveDef.isBossWave,
+                earlyBonus
+            });
+
+            if (this.currentWaveDef.isBossWave) {
+                this.engine.events.emit('bossWarning', {
+                    waveNumber: this.currentWave,
+                    name: this.currentWaveDef.name
+                });
+            }
+
+            return true;
         }
 
-        if (this._preDelay > 0) {
-            this._preDelay -= dt;
-            return;
+        update(dt) {
+            if (this.engine.state === TD.GameState.INTERMISSION) {
+                this.intermissionTimer -= dt;
+                if (this.intermissionTimer <= 0) {
+                    this.startNextWave(false);
+                }
+                return;
+            }
+
+            if (!this.active || this.engine.state !== TD.GameState.WAVE_ACTIVE) return;
+
+            this.waveElapsed += dt;
+            while (this.spawnQueue.length > 0 && this.spawnQueue[0].time <= this.waveElapsed) {
+                const item = this.spawnQueue.shift();
+                this.engine.spawnEnemy(item.enemyId, item.pathIndex, {
+                    hpMult: item.hpMult,
+                    speedMult: item.speedMult,
+                    bonusArmor: item.bonusArmor,
+                    goldMult: item.goldMult
+                });
+            }
+
+            if (this.spawnQueue.length === 0) {
+                this.spawningFinished = true;
+            }
+
+            // 检查波次是否全清
+            if (this.spawningFinished && this.engine.enemies.length === 0) {
+                this._completeWave();
+            }
         }
 
-        this._spawnTimer -= dt;
-        if (this._spawnTimer > 0) return;
+        _completeWave() {
+            this.active = false;
+            const waveReward = this.currentWaveDef ? (this.currentWaveDef.reward || 40) : 40;
+            this.engine.addGold(waveReward, { reason: 'wave_clear' });
 
-        if (this._spawnIndex < this._spawnQueue.length) {
-            const entry = this._spawnQueue[this._spawnIndex];
-            const enemy = new Enemy(entry.enemyData, this.path, entry.isBoss);
-            this.enemiesAlive++;
-            Events.emit('enemySpawned', enemy);
-            this._spawnTimer = entry.interval;
-            this._spawnIndex++;
-        } else {
-            this.isSpawning = false;
-            this._waitingForClear = true;
-            const wave = this.waves[this.currentWaveIndex];
-            this._interWaveTimer = wave.interWaveDelay || 3;
+            // 无尽模式周期性刷新宝箱/障碍物保持经济互动
+            if (
+                this.mode === 'endless' &&
+                this.currentWave > 0 &&
+                this.currentWave % TD.ENDLESS_CONFIG.obstacleRespawnInterval === 0
+            ) {
+                this.engine.respawnEndlessTreasures();
+            }
+
+            this.engine.events.emit('waveCleared', {
+                waveNumber: this.currentWave,
+                reward: waveReward
+            });
+
+            if (this.mode === 'campaign' && !this.pendingWaveDef) {
+                this.engine.triggerVictory();
+                return;
+            }
+
+            // 进入波次间歇倒计时
+            const delay = this.currentWaveDef ? (this.currentWaveDef.interDelay || 12) : 12;
+            this.intermissionDuration = delay;
+            this.intermissionTimer = delay;
+            this.engine.state = TD.GameState.INTERMISSION;
         }
     }
 
-    onEnemyDied() {
-        this.enemiesAlive = Math.max(0, this.enemiesAlive - 1);
-        this._checkWaveClear();
-    }
-
-    onEnemyLeaked() {
-        this.enemiesAlive = Math.max(0, this.enemiesAlive - 1);
-        this._checkWaveClear();
-    }
-
-    _checkWaveClear() {
-        if (!this._waitingForClear) return;
-        if (this.enemiesAlive <= 0 && !this.isSpawning) {
-            this.waveActive = false;
-            Events.emit('waveEnded', this.currentWaveIndex + 1);
-        }
-    }
-
-    hasMoreWaves() {
-        return this.currentWaveIndex < this.waves.length - 1;
-    }
-
-    getCurrentWaveIndex() {
-        return this.currentWaveIndex;
-    }
-
-    getTotalWaves() {
-        return this._totalWaves;
-    }
-}
+    TD.WaveSystem = WaveSystem;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

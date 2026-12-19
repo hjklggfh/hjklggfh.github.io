@@ -3,107 +3,142 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>塔防游戏 - Tower Defense</title>
+<title>圣萝卜守卫战 · 奇幻塔防重构版</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<div id="game-container">
-    <canvas id="game-canvas" width="1024" height="768"></canvas>
+<div id="stage-wrap">
+    <canvas id="game-canvas" width="1280" height="768"></canvas>
 
-    <div id="mode-select">
-        <div class="mode-select-bg"></div>
-        <div class="mode-select-content">
-            <h1 class="mode-title">🛡️ 保卫萝卜</h1>
-            <p class="mode-subtitle">Tower Defense</p>
-            <div class="mode-buttons">
-                <button class="mode-btn mode-btn-normal" id="btn-mode-normal">
-                    <span class="mode-btn-icon">🗺️</span><span class="mode-btn-label">普通模式</span>
-                    <span class="mode-btn-desc">8波预设关卡</span>
-                </button>
-                <button class="mode-btn mode-btn-endless" id="btn-mode-endless">
-                    <span class="mode-btn-icon">♾️</span><span class="mode-btn-label">无尽模式</span>
-                    <span class="mode-btn-desc">无限波次 · Boss每5波</span>
-                </button>
+    <!-- 顶部战场 HUD -->
+    <header id="hud-top">
+        <div class="hud-group">
+            <div class="hud-pill lives" title="圣萝卜生命值">
+                <span class="icon">❤️</span>
+                <span id="hud-lives">12/12</span>
             </div>
-            <div class="mode-buttons" style="margin-top:16px">
-                <button class="mode-btn mode-btn-bestiary" id="btn-bestiary-towers" style="min-width:140px;padding:16px 24px">
-                    <span class="mode-btn-icon">🗼</span><span class="mode-btn-label">炮台图鉴</span>
-                    <span class="mode-btn-desc">6座炮塔详细数据</span>
-                </button>
-                <button class="mode-btn mode-btn-bestiary" id="btn-bestiary-monsters" style="min-width:140px;padding:16px 24px">
-                    <span class="mode-btn-icon">👾</span><span class="mode-btn-label">怪物图鉴</span>
-                    <span class="mode-btn-desc">5种怪物属性一览</span>
-                </button>
+            <div class="hud-pill gold" title="当前可用金币">
+                <span class="icon">🪙</span>
+                <span id="hud-gold">240</span>
+            </div>
+            <div class="hud-pill wave">
+                <span id="hud-wave">第 0/12 波</span>
+                <span id="hud-wave-name" class="hud-wave-sub">准备布防</span>
             </div>
         </div>
-    </div>
 
-    <!-- Tower Bestiary Overlay -->
-    <div id="bestiary-towers" class="bestiary-overlay">
-        <div class="bestiary-content">
-            <div class="bestiary-header"><h2>🗼 炮台图鉴</h2><button class="bestiary-close" id="close-towers">✕</button></div>
-            <div class="bestiary-body" id="bestiary-towers-body"></div>
+        <div class="hud-group">
+            <div class="wave-btn-wrap">
+                <button type="button" class="hud-btn" id="btn-next-wave">▶ 开始战斗 [Space]</button>
+                <div id="wave-preview-tip"></div>
+            </div>
+            <button type="button" class="hud-btn" id="btn-speed" title="切换战斗倍速">1x</button>
+            <button type="button" class="hud-btn icon-only" id="btn-mute" title="音效开关 (M)">🔊</button>
+            <button type="button" class="hud-btn icon-only" id="btn-pause" title="暂停战斗 (P)">⏸</button>
+            <button type="button" class="hud-btn icon-only" id="btn-hud-bestiary" title="战术图鉴">📖</button>
+            <button type="button" class="hud-btn icon-only" id="btn-hud-home" title="返回选关菜单">🏠</button>
         </div>
-    </div>
+    </header>
 
-    <!-- Monster Bestiary Overlay -->
-    <div id="bestiary-monsters" class="bestiary-overlay">
-        <div class="bestiary-content">
-            <div class="bestiary-header"><h2>👾 怪物图鉴</h2><button class="bestiary-close" id="close-monsters">✕</button></div>
-            <div class="bestiary-body" id="bestiary-monsters-body"></div>
+    <!-- 底部指挥官技能栏 -->
+    <footer id="hud-bottom">
+        <div id="tactical-hint">💡 点击怪物或宝箱可全军集火 · Space 提前抢波拿赏金 · 1/2/3 释放战术技能</div>
+        <div id="skill-bar"></div>
+    </footer>
+
+    <!-- 上下文造塔 & 炮塔管理面板 -->
+    <div id="build-panel" class="context-popover"></div>
+    <div id="tower-panel" class="context-popover"></div>
+
+    <!-- 动态波次横幅 & 轻量提示条 -->
+    <div id="wave-banner"></div>
+    <div id="toast-bar"></div>
+
+    <!-- 主菜单 / 地图选择 -->
+    <section id="menu-overlay" class="overlay show">
+        <div class="menu-card">
+            <div class="menu-kicker">REMASTERED 2D TOWER DEFENSE</div>
+            <h1 class="menu-title">🛡️ 圣萝卜守卫战</h1>
+            <p class="menu-sub">6 座双分支觉醒炮塔 · 元素连携（碎冰 / 超导 / 熔甲）· 指挥官战术技能 · 3 大主题战场</p>
+
+            <div id="map-grid"></div>
+
+            <div class="menu-actions">
+                <button type="button" class="cta-btn primary" id="btn-play-campaign">⚔️ 开始战役闯关</button>
+                <button type="button" class="cta-btn endless" id="btn-play-endless">♾️ 挑战无尽模式</button>
+                <button type="button" class="cta-btn ghost" id="btn-menu-bestiary">📖 战术图鉴</button>
+                <a class="cta-btn ghost" href="../index.html">🎮 返回游戏中心</a>
+            </div>
         </div>
-    </div>
+    </section>
 
-    <div id="hud">
-        <div class="hud-hearts" id="hud-hearts"></div>
-        <div class="hud-gold" id="hud-gold">200</div>
-        <div class="hud-wave" id="hud-wave">准备战斗</div>
-    </div>
-
-    <div id="hud-right">
-        <button class="hud-btn" id="btn-next-wave">下一波 ▶</button>
-        <button class="hud-btn" id="btn-endless-start" style="display:none;">▶ 开始无尽</button>
-        <button class="hud-btn" id="btn-speed">1x</button>
-        <button class="hud-btn" id="btn-pause">⏸ 暂停</button>
-    </div>
-
-    <div id="build-panel"></div>
-    <div id="tower-info-panel"></div>
-    <div id="wave-announce"></div>
-
-    <div id="pause-overlay">
-        <div class="pause-content">
-            <div class="pause-icon">⏸</div>
-            <div class="pause-text">游戏已暂停</div>
-            <button class="pause-resume-btn">▶ 继续</button>
-            <button class="pause-home-btn">🏠 返回主页</button>
+    <!-- 暂停弹窗 -->
+    <section id="pause-overlay" class="overlay">
+        <div class="modal-card">
+            <h2>⏸ 战斗已暂停</h2>
+            <p class="modal-sub">暂停状态下依然可以调整阵型、建塔或查看图鉴（按 Esc 或 P 继续）</p>
+            <div class="modal-btns">
+                <button type="button" class="cta-btn primary" id="btn-resume">▶ 继续战斗</button>
+                <button type="button" class="cta-btn ghost" id="btn-pause-restart">🔄 重新挑战本图</button>
+                <button type="button" class="cta-btn ghost" id="btn-pause-menu">🗺️ 返回选关界面</button>
+            </div>
         </div>
-    </div>
+    </section>
 
-    <div id="game-over-panel">
-        <div id="game-over-title"></div>
-        <div id="game-over-subtitle"></div>
-        <button id="game-over-btn">重新开始</button>
-    </div>
+    <!-- 胜负战绩结算 -->
+    <section id="result-overlay" class="overlay">
+        <div class="modal-card">
+            <div id="result-badge" class="result-badge win">防线大捷</div>
+            <h2 id="result-title">防线守卫胜利！</h2>
+            <div id="result-stars"></div>
+            <p id="result-subtitle" class="modal-sub"></p>
+            <div id="result-stats"></div>
+            <div class="result-actions">
+                <button type="button" class="cta-btn primary" id="btn-result-restart">🔄 再来一局</button>
+                <button type="button" class="cta-btn endless" id="btn-result-endless">♾️ 挑战无尽</button>
+                <button type="button" class="cta-btn ghost" id="btn-result-menu">🗺️ 更换地图</button>
+            </div>
+        </div>
+    </section>
 
-    <button id="btn-back" title="返回主菜单">🏠</button>
+    <!-- 战术图鉴弹窗 -->
+    <section id="bestiary-overlay" class="overlay">
+        <div class="bestiary-card-wrap">
+            <div class="bestiary-head">
+                <div class="bestiary-tabs">
+                    <button type="button" class="b-tab active" id="tab-bestiary-towers">🗼 炮塔与觉醒分支</button>
+                    <button type="button" class="b-tab" id="tab-bestiary-enemies">👾 怪物图鉴</button>
+                    <button type="button" class="b-tab" id="tab-bestiary-synergy">⚡ 元素协同与秘籍</button>
+                </div>
+                <button type="button" class="pop-close" id="btn-bestiary-close">✕</button>
+            </div>
+            <div id="bestiary-body"></div>
+        </div>
+    </section>
 </div>
 
+<!-- 按依赖顺序加载，完美兼容 file:// 直接打开、本地服务器与 GitHub Pages -->
+<script src="js/core/constants.js"></script>
 <script src="js/core/eventbus.js"></script>
-<script src="js/rendering/bezier.js"></script>
-<script src="js/data/data.js"></script>
+<script src="js/data/towers.js"></script>
+<script src="js/data/enemies.js"></script>
+<script src="js/data/skills.js"></script>
+<script src="js/data/maps.js"></script>
+<script src="js/systems/storage.js"></script>
 <script src="js/systems/path.js"></script>
-<script src="js/entities/enemy.js"></script>
-<script src="js/entities/tower.js"></script>
-<script src="js/entities/projectile.js"></script>
-<script src="js/entities/obstacle.js"></script>
+<script src="js/systems/combat.js"></script>
 <script src="js/systems/wave.js"></script>
-<script src="js/systems/economy.js"></script>
-<script src="js/ui/input.js"></script>
+<script src="js/entities/obstacle.js"></script>
+<script src="js/entities/enemy.js"></script>
+<script src="js/entities/projectile.js"></script>
+<script src="js/entities/tower.js"></script>
+<script src="js/core/engine.js"></script>
+<script src="js/audio/sound.js"></script>
+<script src="js/rendering/terrain.js"></script>
+<script src="js/rendering/particles.js"></script>
 <script src="js/rendering/renderer.js"></script>
+<script src="js/ui/input.js"></script>
 <script src="js/ui/ui.js"></script>
-<script src="js/core/game.js"></script>
-<script src="js/ui/layout.js"></script>
-<script src="js/core/main.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

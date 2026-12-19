@@ -1,82 +1,58 @@
-/**
- * Obstacle - blocks platform placement and line-of-sight.
- * Can be destroyed by towers for rewards.
- */
-class Obstacle {
-    /**
-     * @param {string} type - 'chest' | 'rock' | 'tree'
-     * @param {number} x - world x
-     * @param {number} y - world y
-     */
-    constructor(type, x, y) {
-        const cfg = GameConfig.obstacles[type];
-        this.type = type;
-        this.x = x;
-        this.y = y;
-        this.hp = cfg.hp;
-        this.maxHP = cfg.hp;
-        this.reward = cfg.rewardMin + Math.floor(Math.random() * (cfg.rewardMax - cfg.rewardMin + 1));
-        this.color = cfg.color;
-        this.icon = cfg.icon;
-        this.radius = cfg.radius;
-        this.blocksLOS = cfg.blocksLOS;
-        this.alive = true;
-        this.platform = null; // assigned when placed on a platform
-    }
+(function (root) {
+    'use strict';
+    const TD = (root.TD = root.TD || {});
 
-    takeDamage(amount) {
-        if (!this.alive) return;
-        this.hp -= amount;
-        if (this.hp <= 0) {
-            this.hp = 0;
-            this.die();
+    let nextObstacleId = 1;
+
+    class Obstacle {
+        constructor(typeId, x, y, platform = null) {
+            const def = TD.OBSTACLES[typeId] || TD.OBSTACLES.crate;
+            this.id = nextObstacleId++;
+            this.typeId = def.id;
+            this.def = def;
+            this.name = def.name;
+            this.x = x;
+            this.y = y;
+            this.radius = def.radius;
+            this.maxHP = def.hp;
+            this.hp = def.hp;
+            this.reward = def.reward;
+            this.blocksLOS = !!def.blocksLOS;
+            this.platform = platform; // 被此障碍物占据的隐藏平台
+            this.alive = true;
+            this.hitFlash = 0;
+            this.shakeTimer = 0;
+        }
+
+        getHPPercent() {
+            return this.maxHP > 0 ? Math.max(0, this.hp / this.maxHP) : 0;
+        }
+
+        takeDamage(amount) {
+            if (!this.alive || amount <= 0) return 0;
+            const actual = Math.min(this.hp, amount);
+            this.hp -= actual;
+            this.hitFlash = 0.14;
+            this.shakeTimer = 0.16;
+            if (this.hp <= 0) {
+                this.hp = 0;
+                this.alive = false;
+            }
+            return actual;
+        }
+
+        update(dt) {
+            if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt);
+            if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+        }
+
+        blocksSegment(x1, y1, x2, y2) {
+            if (!this.alive || !this.blocksLOS) return false;
+            const dSq = TD.MathUtil.pointToSegmentDistSq(this.x, this.y, x1, y1, x2, y2);
+            const r = this.radius * 0.72;
+            return dSq < r * r;
         }
     }
 
-    die() {
-        if (!this.alive) return;
-        this.alive = false;
-        Events.emit('obstacleDestroyed', this, this.reward);
-    }
-
-    getHPPercent() {
-        return this.hp / this.maxHP;
-    }
-
-    /**
-     * Check if this obstacle blocks a line segment from (x1,y1) to (x2,y2).
-     * Uses circle-line segment intersection test.
-     */
-    blocksLine(x1, y1, x2, y2) {
-        if (!this.blocksLOS || !this.alive) return false;
-
-        const cx = this.x;
-        const cy = this.y;
-        const r = this.radius + 4; // slight buffer
-
-        // Vector from line start to circle center
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const fx = x1 - cx;
-        const fy = y1 - cy;
-
-        const a = dx * dx + dy * dy;
-        if (a < 0.001) {
-            // Line is a point
-            return Math.sqrt(fx * fx + fy * fy) <= r;
-        }
-
-        const b = 2 * (fx * dx + fy * dy);
-        const c = fx * fx + fy * fy - r * r;
-        let discriminant = b * b - 4 * a * c;
-
-        if (discriminant < 0) return false;
-
-        discriminant = Math.sqrt(discriminant);
-        const t1 = (-b - discriminant) / (2 * a);
-        const t2 = (-b + discriminant) / (2 * a);
-
-        // Check if either intersection is on the segment [0, 1]
-        return (t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1) || (t1 < 0 && t2 > 1);
-    }
-}
+    TD.Obstacle = Obstacle;
+})(typeof globalThis !== 'undefined' ? globalThis : window);
