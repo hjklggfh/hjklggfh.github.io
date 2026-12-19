@@ -1,952 +1,1448 @@
-import type { AssetScanReport } from '../core/AssetManager';
-import { itemDefinition, SPELL_LIBRARY, type EquipmentSlot, type Inventory, type ItemCategory, type ItemStack } from '../inventory/Inventory';
-import type { Player } from '../entities/Player';
-import type { NPC, DialogueNode } from '../entities/NPC';
-import type { RenderStats } from '../render/CanvasRenderer';
-import type { WorldAtmosphere } from '../world/WorldAtmosphere';
-import type { WorldMap } from '../world/WorldMap';
-import type { BeastSpawn, MarketInventoryItem, RoadsideInn, Sect, Settlement, TeleportNode } from '../world/WorldMap';
-import type { CombatAction, CombatViewState } from '../combat/CombatTypes';
-import { discipleRankIndex, sectRankDiscount, sectRankMeritThreshold, type SectTaskState } from '../sect/SectTypes';
+import { ALCHEMY_RECIPES, FORGE_TEMPLATES, ITEMS, RARITY_META } from '../data/items';
+import { ALL_NPCS, NPCS } from '../data/npcs';
+import { BIOME_META, getRealmStage, PATH_META, TRIBULATIONS } from '../data/realms';
+import { ALL_SECTS, SECTS } from '../data/sects';
+import { ALL_SKILL_LIST, SKILLS } from '../data/skills';
+import { getEnhanceCost, hasIngredients } from '../engine/AlchemyForgeSystem';
+import type { GameEngine } from '../engine/GameEngine';
+import { hasSavedGame } from '../engine/SaveSystem';
+import { getEquipmentTotalStats } from '../engine/StatsCalculator';
+import type { InputManager } from '../input/InputManager';
+import { MiniMapRenderer } from '../render/MiniMap';
+import type { EngineSnapshot, EquipSlot, PathId, SectId } from '../types/game';
+import { formatNum } from '../utils/math';
+import { SVG_ICONS } from './Icons';
 
-type PanelMode = 'inventory' | 'character' | 'market' | 'teleport' | 'inn' | 'sect' | null;
+export type PanelKind = 'skills' | 'bag' | 'alchemy' | 'sect' | 'companions' | 'npc' | 'map' | 'ascend' | null;
 
-export interface UIActions {
-  onInventory: () => void;
-  onCharacter: () => void;
-  onSave: () => void;
-  onAssets: () => void;
-  onRegenerate: () => void;
-  onNPCAction: (npc: NPC, action: 'trade' | 'spar' | 'battle' | 'gift') => string;
-  onBuyMarketItem: (settlement: Settlement, item: MarketInventoryItem) => string;
-  onEquipItem: (itemId: string) => string;
-  onUnequipSlot: (slot: EquipmentSlot) => string;
-  onUseItem: (itemId: string) => string;
-  onLearnItem: (itemId: string) => string;
-  onTeleport: (nodeId: number) => string;
-  onBreakthrough: () => string;
-  onAddTalent: (stat: 'attack' | 'defense' | 'mana' | 'hp') => string;
-  onCombatAction: (action: CombatAction) => void;
-  onRedeemCode: (code: string) => string;
-  onInnService: (inn: RoadsideInn, service: 'rest' | 'wine_mana' | 'wine_exp' | 'wine_body' | 'rumor') => string;
-  onJoinSect: (sect: Sect) => string;
-  onSectService: (sect: Sect, service: 'resources' | 'pool' | 'promote') => string;
-  onBuySectItem: (sect: Sect, itemId: string) => string;
-  onAcceptSectTask: (sect: Sect, type: 'gather' | 'hunt' | 'rival') => string;
-  onClaimSectTask: (taskId: string) => string;
-  onToggleAutoPath: () => string;
-}
+const RANDOM_NAMES = ['青云散人', '太虚剑客', '扶摇真人', '墨染霜华', '沧溟道君', '九霄星河', '清露仙子', '玄武镇岳'];
+
+const SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon: '本命法剑',
+  armor: '护身仙袍',
+  talisman: '聚灵玉佩',
+  artifact: '镇魂宝印',
+};
+
+const MERCHANT_STOCK = ['pill_heal_1', 'pill_qi_1', 'pill_exp_1', 'pill_fury', 'pill_thunder_guard', 'pill_heal_2', 'stone_reforge'];
 
 export class UIManager {
-  private hud!: HTMLDivElement;
-  private panel!: HTMLDivElement;
-  private dialogue!: HTMLDivElement;
-  private combat!: HTMLDivElement;
-  private toast!: HTMLDivElement;
-  private tooltip!: HTMLDivElement;
-  private joystick!: HTMLDivElement;
-  private joystickStick!: HTMLDivElement;
-  private actionButton!: HTMLButtonElement;
-  private panelMode: PanelMode = null;
-  private panelDirty = true;
-  private inventoryFilter: ItemCategory | '全部' = '全部';
-  private lastPlayer: Player | null = null;
-  private lastInventory: Inventory | null = null;
-  private activeNPC: NPC | null = null;
-  private activeNode = 'root';
-  private activeSettlement: Settlement | null = null;
-  private activeInn: RoadsideInn | null = null;
-  private activeSect: Sect | null = null;
-  private sectTasks: SectTaskState[] = [];
-  private autoPathActive = false;
-  private teleportNodes: TeleportNode[] = [];
-  private currentTeleportNodeId: number | null = null;
-  private toastTimer: number | null = null;
+  private root: HTMLElement;
+  private engine: GameEngine;
+  private input: InputManager;
+  private miniMap = new MiniMapRenderer();
+
+  public activePanel: PanelKind = null;
+  public panelPayload: string | undefined = undefined;
+  public bagSubTab: 'gear' | 'items' | 'forge' = 'gear';
+  public sectViewId: SectId = 'qingyun_sect';
+  public npcLastReply = '';
+  public touchMode = false;
+  public titleVisible = true;
+
+  private selectedStartPath: PathId = 'sword';
+  private muted = false;
+  private onToggleMute: () => boolean;
+
+  // 缓存高频更新节点
+  private hudEl!: HTMLElement;
+  private titleEl!: HTMLElement;
+  private modalWrapEl!: HTMLElement;
+  private modalCardEl!: HTMLElement;
+  private toastStackEl!: HTMLElement;
+  private bannerEl!: HTMLElement;
+  private miniMapCanvas!: HTMLCanvasElement;
+  private touchLayerEl!: HTMLElement;
+  private desktopBarEl!: HTMLElement;
+
+  // HUD 动态元素引用
+  private elPlayerName!: HTMLElement;
+  private elRealmBadge!: HTMLElement;
+  private elPowerText!: HTMLElement;
+  private elStoneText!: HTMLElement;
+  private elHpFill!: HTMLElement;
+  private elHpVal!: HTMLElement;
+  private elQiFill!: HTMLElement;
+  private elQiVal!: HTMLElement;
+  private elExpFill!: HTMLElement;
+  private elExpVal!: HTMLElement;
+  private elBreakBtn!: HTMLButtonElement;
+  private elQuestTitle!: HTMLElement;
+  private elQuestObj!: HTMLElement;
+  private elQuestMeta!: HTMLElement;
+  private elLocationText!: HTMLElement;
+  private elBossBar!: HTMLElement;
+  private elBossName!: HTMLElement;
+  private elBossPhase!: HTMLElement;
+  private elBossFill!: HTMLElement;
+  private elBossHpText!: HTMLElement;
+  private elTribBar!: HTMLElement;
+  private elTribTitle!: HTMLElement;
+  private elTribFill!: HTMLElement;
+  private elTribSub!: HTMLElement;
+  private elInteractPrompt!: HTMLButtonElement;
+  private elTouchInteract!: HTMLButtonElement;
+  private elDesktopSkillBtns: HTMLButtonElement[] = [];
+  private elTouchSkillBtns: HTMLButtonElement[] = [];
+  private elDomainBtn!: HTMLButtonElement;
+  private elTouchDomainBtn!: HTMLButtonElement;
+  private elFlightBtn!: HTMLButtonElement;
+  private elTouchFlightBtn!: HTMLButtonElement;
+  private elDashBtn!: HTMLButtonElement;
+  private elTouchDashBtn!: HTMLButtonElement;
+  private elPill0Btn!: HTMLButtonElement;
+  private elPill1Btn!: HTMLButtonElement;
+  private elTouchHealBtn!: HTMLButtonElement;
+  private elMuteBtn!: HTMLButtonElement;
+  private elTouchToggleBtn!: HTMLButtonElement;
+
+  private bannerTimer: number | null = null;
+  private lastMiniMapTime = 0;
 
   constructor(
-    private readonly root: HTMLElement,
-    private readonly actions: UIActions,
+    root: HTMLElement,
+    engine: GameEngine,
+    input: InputManager,
+    onToggleMute: () => boolean
   ) {
-    this.build();
+    this.root = root;
+    this.engine = engine;
+    this.input = input;
+    this.onToggleMute = onToggleMute;
+
+    const coarse = typeof window !== 'undefined' && (window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 900);
+    this.touchMode = coarse;
+
+    this.mountBaseDOM();
+    this.bindControls();
+    this.applyTouchModeClass();
   }
 
-  getMobileControls(): { joystick: HTMLElement; stick: HTMLElement; actionButton: HTMLButtonElement } {
-    return { joystick: this.joystick, stick: this.joystickStick, actionButton: this.actionButton };
-  }
-
-  updateHUD(player: Player, map: WorldMap, atmosphere: WorldAtmosphere, stats: RenderStats, nearbyNPC: NPC | null, nearbyInn: RoadsideInn | null = null, nearbyBeast: BeastSpawn | null = null): void {
-    const tile = player.currentTile();
-    const settlement = map.settlements.find((entry) => Math.hypot(entry.x - tile.x, entry.y - tile.y) < entry.radius);
-    const sect = map.sects.find((entry) => Math.hypot(entry.x - tile.x, entry.y - tile.y) < entry.radius);
-    this.hud.querySelector('[data-rank]')!.textContent = player.stats.rank;
-    const totalStats = player.totalStats();
-    this.hud.querySelector('[data-hp]')!.textContent = `${player.stats.hp}/${totalStats.maxHp}`;
-    this.hud.querySelector('[data-mana]')!.textContent = `${player.stats.mana}/${totalStats.maxMana}`;
-    this.hud.querySelector('[data-pos]')!.textContent = `${tile.x}, ${tile.y}`;
-    this.hud.querySelector('[data-time]')!.textContent = atmosphere.label();
-    this.hud.querySelector('[data-weather]')!.textContent = this.weatherLabel(atmosphere.weather);
-    this.hud.querySelector('[data-chunks]')!.textContent = `${stats.visibleChunks}/${stats.cachedChunks}`;
-    this.hud.querySelector('[data-region]')!.textContent = sect?.name ?? settlement?.name ?? '荒野';
-    const teleport = map.teleportNodes.find((entry) => Math.hypot(entry.x - tile.x, entry.y - tile.y) < 4);
-    const caveFeature = map.caveFeatures.find((entry) => Math.hypot(entry.x - tile.x, entry.y - tile.y) < 3 && (!entry.claimed || entry.kind === 'exit'));
-    const market =
-      settlement &&
-      settlement.gate &&
-      Math.hypot(
-        Math.round(settlement.x - settlement.gate.ny * Math.max(2, settlement.radius * 0.28)) - tile.x,
-        Math.round(settlement.y + settlement.gate.nx * Math.max(2, settlement.radius * 0.28)) - tile.y,
-      ) < 5;
-    const sectFacility = sect ? this.sectFacilityLabel(sect, tile.x, tile.y) : '';
-    this.hud.querySelector('[data-nearby]')!.textContent = nearbyNPC
-      ? `E 交互：${nearbyNPC.profile.name}`
-      : nearbyInn
-        ? `E 休息：${nearbyInn.name}`
-        : nearbyBeast
-          ? `E 挑战：${nearbyBeast.name}`
-        : caveFeature
-          ? `E ${caveFeature.kind === 'exit' ? '离开洞窟' : caveFeature.kind === 'treasure' ? '开启宝箱' : caveFeature.kind === 'herb' ? '采集灵草' : '探查妖兽'}`
-          : sectFacility
-          ? `E ${sectFacility}：${sect?.name}`
-          : teleport
-            ? `E 传送阵：${teleport.name}`
-            : market
-              ? `E 集市：${settlement.name}`
-              : 'E 探查';
-  }
-
-  setQuestState(tasks: SectTaskState[], autoPathActive: boolean): void {
-    this.sectTasks = tasks;
-    this.autoPathActive = autoPathActive;
-    const active = tasks.find((task) => !task.completed);
-    this.hud.querySelector('[data-quest-label]')!.textContent = active ? `${active.title} · ${active.progress}/${active.required}` : '暂无任务';
-    const button = this.hud.querySelector<HTMLButtonElement>('[data-action="autopath"]');
-    if (button) {
-      button.disabled = !active;
-      button.textContent = autoPathActive ? '停止寻路' : '自动寻路';
-    }
-  }
-
-  renderPanel(player: Player, inventory: Inventory): void {
-    this.lastPlayer = player;
-    this.lastInventory = inventory;
-    if (!this.panelMode) {
-      this.panel.hidden = true;
-      this.panelDirty = false;
-      return;
-    }
-    if (!this.panelDirty && !this.panel.hidden) return;
-    this.panel.hidden = false;
-    if (this.panelMode === 'inventory') {
-      this.renderInventory(inventory);
-    } else if (this.panelMode === 'character') {
-      this.renderCharacter(player);
-    } else if (this.panelMode === 'market' && this.activeSettlement) {
-      this.renderMarket(this.activeSettlement, inventory);
-    } else if (this.panelMode === 'teleport') {
-      this.renderTeleport(inventory);
-    } else if (this.panelMode === 'inn' && this.activeInn) {
-      this.renderInn(this.activeInn, inventory);
-    } else if (this.panelMode === 'sect' && this.activeSect) {
-      this.renderSect(this.activeSect, player, inventory);
-    }
-    this.panelDirty = false;
-  }
-
-  toggleInventory(player: Player, inventory: Inventory): void {
-    this.panelMode = this.panelMode === 'inventory' ? null : 'inventory';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  toggleCharacter(player: Player, inventory: Inventory): void {
-    this.panelMode = this.panelMode === 'character' ? null : 'character';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  markPanelDirty(player?: Player, inventory?: Inventory): void {
-    if (player) this.lastPlayer = player;
-    if (inventory) this.lastInventory = inventory;
-    this.panelDirty = true;
-    if (this.panelMode && this.lastPlayer && this.lastInventory) {
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-  }
-
-  openMarket(settlement: Settlement, player: Player, inventory: Inventory): void {
-    this.activeSettlement = settlement;
-    this.panelMode = 'market';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  openTeleport(nodes: TeleportNode[], currentNodeId: number, player: Player, inventory: Inventory): void {
-    this.teleportNodes = nodes;
-    this.currentTeleportNodeId = currentNodeId;
-    this.panelMode = 'teleport';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  openInn(inn: RoadsideInn, player: Player, inventory: Inventory): void {
-    this.activeInn = inn;
-    this.panelMode = 'inn';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  openSect(sect: Sect, tasks: SectTaskState[], player: Player, inventory: Inventory): void {
-    this.activeSect = sect;
-    this.sectTasks = tasks;
-    this.panelMode = 'sect';
-    this.panelDirty = true;
-    this.renderPanel(player, inventory);
-  }
-
-  showToast(message: string, timeout = 2200): void {
-    this.toast.textContent = message;
-    this.toast.hidden = false;
-    if (this.toastTimer) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      this.toast.hidden = true;
-    }, timeout);
-  }
-
-  showAssetReport(report: AssetScanReport): void {
-    const warning = report.warnings.length > 0 ? `，警告 ${report.warnings.length} 条` : '';
-    const sourceTile = report.sourceTileSize ? `，源tile=${report.sourceTileSize}` : '';
-    this.showToast(`素材扫描完成：${report.loadedImages} 张图片，${report.generatedTiles} 个 Tile，运行tile=${report.tileSize}${sourceTile}${warning}`);
-  }
-
-  openDialogue(npc: NPC): void {
-    this.activeNPC = npc;
-    this.activeNode = 'root';
-    this.root.classList.add('ui--dialogue-open');
-    this.renderDialogue();
-  }
-
-  closeDialogue(): void {
-    this.activeNPC = null;
-    this.dialogue.hidden = true;
-    this.root.classList.remove('ui--dialogue-open');
-  }
-
-  renderCombat(state: CombatViewState | null): void {
-    if (!state) {
-      this.combat.hidden = true;
-      this.hideTooltip();
-      return;
-    }
-    this.combat.hidden = false;
-    const playerHpPct = Math.max(0, Math.min(100, (state.player.hp / state.player.maxHp) * 100));
-    const enemyHpPct = Math.max(0, Math.min(100, (state.enemy.hp / state.enemy.maxHp) * 100));
-    this.combat.innerHTML = `
-      <div class="combat__stage">
-        <div class="combat__topline">
-          <div class="combat__title">${state.title}</div>
-          ${state.phase === 'ended' ? '<button type="button" data-combat-close>离开</button>' : ''}
-        </div>
-        <div class="combat__fighters">
-          ${this.renderCombatant(state.player, playerHpPct, 'player')}
-          ${this.renderCombatant(state.enemy, enemyHpPct, 'enemy')}
-        </div>
-        <div class="combat__log">
-          ${state.log.slice(-6).map((line) => `<div>${line}</div>`).join('')}
-        </div>
-        <div class="combat__commands">
-          <button type="button" data-combat-action="attack" ${state.phase === 'ended' ? 'disabled' : ''}>攻击</button>
-          <details>
-            <summary>法术</summary>
-            <div class="combat__submenu">
-              ${state.spells.map((spell) => `<button type="button" data-combat-spell="${spell.id}" ${this.tooltipAttrs({ title: spell.name, meta: '法术', body: spell.description })} ${spell.disabled || state.phase === 'ended' ? 'disabled' : ''}>${spell.name}</button>`).join('') || '<span>未学会可用法术</span>'}
-            </div>
-          </details>
-          <details>
-            <summary>符箓</summary>
-            <div class="combat__submenu">
-              ${state.talismans.map((item) => `<button type="button" data-combat-talisman="${item.id}" ${this.tooltipAttrs({ title: item.name, meta: `符箓 ×${item.quantity ?? 1}`, body: item.description })} ${item.disabled || state.phase === 'ended' ? 'disabled' : ''}>${item.name} ×${item.quantity ?? 1}</button>`).join('') || '<span>没有符箓</span>'}
-            </div>
-          </details>
-          <details>
-            <summary>丹药</summary>
-            <div class="combat__submenu">
-              ${state.pills.map((item) => `<button type="button" data-combat-item="${item.id}" ${this.tooltipAttrs({ title: item.name, meta: `丹药 ×${item.quantity ?? 1}`, body: item.description })} ${item.disabled || state.phase === 'ended' ? 'disabled' : ''}>${item.name} ×${item.quantity ?? 1}</button>`).join('') || '<span>没有丹药</span>'}
-            </div>
-          </details>
-          <button type="button" data-combat-action="flee" ${!state.canFlee || state.phase === 'ended' ? 'disabled' : ''}>逃跑</button>
-        </div>
-      </div>
-    `;
-  }
-
-  private build(): void {
+  private mountBaseDOM(): void {
+    const hasSave = hasSavedGame();
     this.root.innerHTML = `
-      <div class="hud">
-        <div class="hud__cluster">
-          <div class="hud__line"><span>位阶</span><strong data-rank></strong></div>
-          <div class="hud__line"><span>气血</span><strong data-hp></strong></div>
-          <div class="hud__line"><span>灵力</span><strong data-mana></strong></div>
-          <div class="hud__line"><span>区域</span><strong data-region></strong></div>
-        </div>
-        <div class="hud__cluster">
-          <div class="hud__line"><span>坐标</span><strong data-pos></strong></div>
-          <div class="hud__line"><span>时辰</span><strong data-time></strong></div>
-          <div class="hud__line"><span>天气</span><strong data-weather></strong></div>
-          <div class="hud__line"><span>Chunk</span><strong data-chunks></strong></div>
-          <div class="hud__line"><span data-nearby></span></div>
-        </div>
-        <div class="toolbar">
-          <button type="button" data-action="inventory" title="背包 I">背包</button>
-          <button type="button" data-action="character" title="角色 C">角色</button>
-          <button type="button" data-action="save" title="本地存档 F5">存档</button>
-          <button type="button" data-action="assets" title="扫描浏览器素材目录">素材</button>
-          <button type="button" data-action="regen" title="重新生成世界">重生</button>
-        </div>
-        <div class="quest-tracker">
-          <div data-quest-label>暂无任务</div>
-          <button type="button" data-action="autopath" disabled>自动寻路</button>
-        </div>
-      </div>
-      <div class="panel" hidden></div>
-      <div class="dialogue" hidden></div>
-      <div class="combat" hidden></div>
-      <div class="toast" hidden></div>
-      <div class="tooltip" hidden></div>
-      <div class="joystick"><div class="joystick__stick"></div></div>
-      <div class="action-pad"><button type="button" data-action="interact">E</button></div>
-    `;
-    this.hud = this.root.querySelector('.hud') as HTMLDivElement;
-    this.panel = this.root.querySelector('.panel') as HTMLDivElement;
-    this.dialogue = this.root.querySelector('.dialogue') as HTMLDivElement;
-    this.combat = this.root.querySelector('.combat') as HTMLDivElement;
-    this.toast = this.root.querySelector('.toast') as HTMLDivElement;
-    this.tooltip = this.root.querySelector('.tooltip') as HTMLDivElement;
-    this.joystick = this.root.querySelector('.joystick') as HTMLDivElement;
-    this.joystickStick = this.root.querySelector('.joystick__stick') as HTMLDivElement;
-    this.actionButton = this.root.querySelector('[data-action="interact"]') as HTMLButtonElement;
-
-    this.root.querySelector('[data-action="inventory"]')?.addEventListener('click', this.actions.onInventory);
-    this.root.querySelector('[data-action="character"]')?.addEventListener('click', this.actions.onCharacter);
-    this.root.querySelector('[data-action="save"]')?.addEventListener('click', this.actions.onSave);
-    this.root.querySelector('[data-action="assets"]')?.addEventListener('click', this.actions.onAssets);
-    this.root.querySelector('[data-action="regen"]')?.addEventListener('click', this.actions.onRegenerate);
-    this.root.querySelector('[data-action="autopath"]')?.addEventListener('click', () => this.showToast(this.actions.onToggleAutoPath()));
-    this.panel.addEventListener('click', (event) => this.handlePanelClick(event));
-    this.panel.addEventListener('pointermove', (event) => this.handleTooltipMove(event));
-    this.panel.addEventListener('pointerleave', () => this.hideTooltip());
-    this.combat.addEventListener('click', (event) => this.handleCombatClick(event));
-    this.combat.addEventListener('pointermove', (event) => this.handleTooltipMove(event));
-    this.combat.addEventListener('pointerleave', () => this.hideTooltip());
-  }
-
-  private renderInventory(inventory: Inventory): void {
-    const player = this.lastPlayer;
-    const categories: (ItemCategory | '全部')[] = ['全部', '功法', '丹药', '符咒', '装备', '材料'];
-    const items = this.inventoryFilter === '全部' ? inventory.items : inventory.items.filter((item) => item.category === this.inventoryFilter);
-    const equipmentEntries = player ? (Object.entries(player.equipment) as [EquipmentSlot, string | null][]) : [];
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">背包 · 装备</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div class="inventory-layout">
-        <div class="equipment-panel">
-          <div class="equipment-panel__power">战力 <strong>${player?.combatPower() ?? 0}</strong></div>
-          ${player ? this.renderInventoryStats(player) : ''}
-          ${equipmentEntries
-            .map(([slot, itemId]) => {
-              const item = itemId ? itemDefinition(itemId) : null;
-              return `
-                <div class="equipment-slot">
-                  <div ${item ? this.tooltipAttrs(this.itemTooltip(item)) : ''}>
-                    <div class="equipment-slot__label">${this.slotLabel(slot)}</div>
-                    <strong>${item?.name ?? '空'}</strong>
-                    <div class="equipment-slot__meta">${item ? this.statsText(item) : '未装备'}</div>
-                  </div>
-                  ${item ? `<button type="button" data-unequip="${slot}">卸下</button>` : ''}
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-        <div class="inventory-main">
-          <div class="tabs">
-            ${categories.map((category) => `<button type="button" data-filter="${category}" data-active="${category === this.inventoryFilter}">${category}</button>`).join('')}
+      <div class="xiuxian-hud hidden" id="xx-hud">
+        <!-- 左上角身份与属性卡 -->
+        <div class="hud-top-left">
+          <div class="status-card">
+            <div class="status-head">
+              <div class="status-identity">
+                <span class="realm-badge" id="xx-realm">炼气初期</span>
+                <span class="player-name" id="xx-name">青云散人</span>
+              </div>
+              <div class="status-nums">
+                <span class="stat-chip power" id="xx-power">战力 100</span>
+                <span class="stat-chip stone" id="xx-stones">灵石 120</span>
+              </div>
+            </div>
+            <div class="bars-stack">
+              <div class="bar-row">
+                <span class="bar-label">血</span>
+                <div class="bar-track"><div class="bar-fill hp" id="xx-hp-fill"></div><span class="bar-val" id="xx-hp-val">200/200</span></div>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">灵</span>
+                <div class="bar-track"><div class="bar-fill qi" id="xx-qi-fill"></div><span class="bar-val" id="xx-qi-val">120/120</span></div>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">修</span>
+                <div class="bar-track"><div class="bar-fill exp" id="xx-exp-fill"></div><span class="bar-val" id="xx-exp-val">0/130</span></div>
+              </div>
+            </div>
+            <button class="break-btn hidden" id="xx-break-btn" type="button">
+              <span class="ic">${SVG_ICONS.bolt}</span><span id="xx-break-label">破境突破</span>
+            </button>
           </div>
-          <div class="inventory-grid">
-            ${items.map((item) => this.renderItemCell(item)).join('')}
+
+          <!-- 主线任务与寻路卡 -->
+          <div class="quest-card" id="xx-quest-card">
+            <div class="quest-top">
+              <span class="quest-title" id="xx-q-title">第1章 · 初入青云</span>
+              <button class="quest-nav-btn" id="xx-q-nav" type="button">
+                <span class="ic">${SVG_ICONS.compass}</span><span>寻路</span>
+              </button>
+            </div>
+            <div class="quest-obj" id="xx-q-obj">与太初引路长老对话</div>
+            <div class="quest-meta" id="xx-q-meta">进度 0/1 · 距离 12 丈</div>
           </div>
         </div>
-      </div>
-    `;
-  }
 
-  private renderCharacter(player: Player): void {
-    const expPct = Math.min(100, (player.stats.exp / player.stats.expToNext) * 100);
-    const totals = player.totalStats();
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">角色</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div>等级 ${player.stats.level} · ${player.stats.rank} · 战力 ${player.combatPower()}</div>
-      <div class="progress"><span style="width:${expPct}%"></span></div>
-      <div class="stats">
-        <div class="stat">气血<br><strong>${player.stats.hp}/${totals.maxHp}</strong></div>
-        <div class="stat">灵力<br><strong>${player.stats.mana}/${totals.maxMana}</strong></div>
-        <div class="stat">攻击<br><strong>${totals.attack}</strong></div>
-        <div class="stat">防御<br><strong>${totals.defense}</strong></div>
-        <div class="stat">速度<br><strong>${totals.speed}</strong></div>
-        <div class="stat">经验<br><strong>${player.stats.exp}/${player.stats.expToNext}</strong></div>
-        <div class="stat">天赋点<br><strong>${player.stats.talentPoints}</strong></div>
-        <div class="stat">突破<br><strong>${player.stats.breakthroughReady ? '可尝试' : '未到瓶颈'}</strong></div>
-      </div>
-      <div class="character-actions">
-        <button type="button" data-breakthrough ${player.stats.breakthroughReady ? '' : 'disabled'}>突破位阶</button>
-        <button type="button" data-talent="attack" ${player.stats.talentPoints > 0 ? '' : 'disabled'}>攻击天赋</button>
-        <button type="button" data-talent="defense" ${player.stats.talentPoints > 0 ? '' : 'disabled'}>防御天赋</button>
-        <button type="button" data-talent="mana" ${player.stats.talentPoints > 0 ? '' : 'disabled'}>灵力天赋</button>
-        <button type="button" data-talent="hp" ${player.stats.talentPoints > 0 ? '' : 'disabled'}>气血天赋</button>
-      </div>
-      <div class="redeem-box">
-        <input type="text" data-redeem-code placeholder="兑换码" maxlength="32" />
-        <button type="button" data-redeem-submit>兑换</button>
-      </div>
-      <h3>装备</h3>
-      <div class="stats">
-        ${Object.entries(player.equipment)
-          .map(([slot, item]) => {
-            const definition = item ? itemDefinition(item) : undefined;
-            return `<div class="stat" ${definition ? this.tooltipAttrs(this.itemTooltip(definition)) : ''}>${this.slotLabel(slot)}<br><strong>${definition?.name ?? item ?? '空'}</strong></div>`;
-          })
-          .join('')}
-      </div>
-      <h3>功法</h3>
-      <div>${player.learnedArts
-        .map((art) => {
-          const spell = SPELL_LIBRARY.find((entry) => entry.id === art);
-          return `<span class="stat" style="display:inline-block;margin:0 6px 6px 0" ${spell ? this.tooltipAttrs(this.spellTooltip(spell)) : ''}>${spell?.name ?? art}</span>`;
-        })
-        .join('')}</div>
-    `;
-  }
+        <!-- 顶部中央：妖尊 Boss 血条 / 渡劫进度条（平时隐藏不遮挡） -->
+        <div class="hud-top-center">
+          <div class="boss-banner hidden" id="xx-boss-bar">
+            <div class="boss-head">
+              <span class="boss-name" id="xx-boss-name">青鳞剑蛟</span>
+              <span class="boss-phase" id="xx-boss-phase">一阶段</span>
+            </div>
+            <div class="boss-track">
+              <div class="boss-fill" id="xx-boss-fill"></div>
+              <span class="boss-hp-text" id="xx-boss-hp">1000 / 1000</span>
+            </div>
+          </div>
 
-  private renderInventoryStats(player: Player): string {
-    const totals = player.totalStats();
-    const expPct = Math.min(100, (player.stats.exp / player.stats.expToNext) * 100);
-    return `
-      <div class="inventory-stats">
-        <div class="inventory-stats__title">${player.stats.rank} · 等级 ${player.stats.level}</div>
-        <div class="progress"><span style="width:${expPct}%"></span></div>
-        <div class="inventory-stats__line">经验 <strong>${player.stats.exp}/${player.stats.expToNext}</strong>${player.stats.breakthroughReady ? ' · 可突破' : ''}</div>
-        <div class="inventory-stats__grid">
-          <span>气血 ${player.stats.hp}/${totals.maxHp} <em>基${player.stats.maxHp}</em></span>
-          <span>灵力 ${player.stats.mana}/${totals.maxMana} <em>基${player.stats.maxMana}</em></span>
-          <span>攻击 ${totals.attack} <em>基${player.stats.attack}</em></span>
-          <span>防御 ${totals.defense} <em>基${player.stats.defense}</em></span>
-          <span>速度 ${totals.speed} <em>基${player.stats.speed}</em></span>
-          <span>天赋 ${player.stats.talentPoints}</span>
+          <div class="trib-banner hidden" id="xx-trib-bar">
+            <div class="trib-head">
+              <span class="ic">${SVG_ICONS.bolt}</span>
+              <span id="xx-trib-title">筑基 · 紫霄三雷劫</span>
+            </div>
+            <div class="trib-track"><div class="trib-fill" id="xx-trib-fill"></div></div>
+            <div class="trib-sub" id="xx-trib-sub">第 1 / 4 波天雷 · 善用闪避无敌帧</div>
+          </div>
+        </div>
+
+        <!-- 右上角：小地图与系统功能栏 -->
+        <div class="hud-top-right">
+          <div class="minimap-wrap" id="xx-minimap-btn" title="点击打开山海五域大地图 (M)">
+            <canvas id="xx-minimap" width="128" height="128"></canvas>
+            <div class="minimap-loc" id="xx-loc">青云灵谷 · 辰时</div>
+          </div>
+          <div class="tool-grid">
+            <button class="tool-btn" data-panel="skills" title="功法流派 (K)"><span class="ic">${SVG_ICONS.sword}</span><span>功法</span></button>
+            <button class="tool-btn" data-panel="bag" title="储物炼器 (B)"><span class="ic">${SVG_ICONS.bag}</span><span>法宝</span></button>
+            <button class="tool-btn" data-panel="alchemy" title="开炉炼丹 (L)"><span class="ic">${SVG_ICONS.alchemy}</span><span>炼丹</span></button>
+            <button class="tool-btn" data-panel="sect" title="宗门大殿 (O)"><span class="ic">${SVG_ICONS.sect}</span><span>宗门</span></button>
+            <button class="tool-btn" data-panel="companions" title="江湖道友 (P)"><span class="ic">${SVG_ICONS.companion}</span><span>道友</span></button>
+            <button class="tool-btn" data-panel="map" title="五域传送 (M)"><span class="ic">${SVG_ICONS.map}</span><span>舆图</span></button>
+            <button class="tool-btn" data-panel="ascend" title="飞升榜与战绩"><span class="ic">${SVG_ICONS.crown}</span><span>仙途</span></button>
+            <button class="tool-btn icon-only" id="xx-mute-btn" title="音效开关"><span class="ic">${SVG_ICONS.soundOn}</span></button>
+            <button class="tool-btn icon-only" id="xx-touch-btn" title="切换触控/键鼠界面"><span class="ic">${SVG_ICONS.touch}</span></button>
+            <button class="tool-btn icon-only" id="xx-fs-btn" title="全屏显示"><span class="ic">${SVG_ICONS.fullscreen}</span></button>
+          </div>
+        </div>
+
+        <!-- 桌面端底部动作快捷栏 -->
+        <div class="desktop-action-bar" id="xx-desktop-bar">
+          <button class="interact-pill hidden" id="xx-interact-btn" type="button">
+            <span class="key-cap">G</span><span id="xx-interact-text">交谈</span>
+          </button>
+          <div class="skill-dock">
+            <button class="dock-btn pill" id="xx-pill-0" title="回血灵丹 (Q)"><span class="key">Q</span><span class="ic">${SVG_ICONS.pill}</span><span class="sub">回血</span><span class="cnt">0</span></button>
+            <button class="dock-btn pill qi" id="xx-pill-1" title="聚灵凝气丹 (E)"><span class="key">E</span><span class="ic">${SVG_ICONS.alchemy}</span><span class="sub">回灵</span><span class="cnt">0</span></button>
+            <div class="dock-sep"></div>
+            <button class="dock-btn skill" data-slot="0"><span class="key">1</span><span class="name">神通</span><span class="cd"></span></button>
+            <button class="dock-btn skill" data-slot="1"><span class="key">2</span><span class="name">神通</span><span class="cd"></span></button>
+            <button class="dock-btn skill" data-slot="2"><span class="key">3</span><span class="name">神通</span><span class="cd"></span></button>
+            <button class="dock-btn skill" data-slot="3"><span class="key">4</span><span class="name">神通</span><span class="cd"></span></button>
+            <div class="dock-sep"></div>
+            <button class="dock-btn ult" id="xx-domain-btn" title="金丹解锁：本命剑阵 (R)"><span class="key">R</span><span class="ic">${SVG_ICONS.crown}</span><span class="sub">剑阵</span><span class="cd"></span></button>
+            <button class="dock-btn util" id="xx-dash-btn" title="身法闪避 (Space / 右键)"><span class="key">空</span><span class="ic">${SVG_ICONS.dash}</span><span class="sub">瞬步</span><span class="cd"></span></button>
+            <button class="dock-btn util" id="xx-flight-btn" title="筑基解锁：御剑飞行 (F)"><span class="key">F</span><span class="ic">${SVG_ICONS.flight}</span><span class="sub">御剑</span></button>
+            <button class="dock-btn util" id="xx-meditate-btn" title="灵脉打坐吐纳 (C)"><span class="key">C</span><span class="ic">${SVG_ICONS.lotus}</span><span class="sub">打坐</span></button>
+          </div>
+          <div class="desktop-hint">WASD 移动 · 左键三段连斩 · 右键/Space 瞬步无敌帧 · 1-4 流派神通 · G 交互</div>
+        </div>
+
+        <!-- 移动端双区触控层（左浮动摇杆 + 右弧形轮盘） -->
+        <div class="touch-layer" id="xx-touch-layer">
+          <div class="joy-zone" id="xx-joy-zone">
+            <div class="joy-base" id="xx-joy-base">
+              <div class="joy-knob" id="xx-joy-knob"></div>
+            </div>
+          </div>
+
+          <div class="touch-right">
+            <button class="touch-interact hidden" id="xx-t-interact" type="button">
+              <span class="ic">${SVG_ICONS.hand}</span><span id="xx-t-interact-text">交互</span>
+            </button>
+            <div class="touch-wheel">
+              <button class="tw-btn tw-atk" id="xx-t-atk" type="button">
+                <span class="ic">${SVG_ICONS.sword}</span><span>剑斩</span>
+              </button>
+              <button class="tw-btn tw-dash" id="xx-t-dash" type="button">
+                <span class="ic">${SVG_ICONS.dash}</span><span class="cd"></span>
+              </button>
+              <button class="tw-btn tw-sk s0" data-tslot="0" type="button"><span class="nm">技1</span><span class="cd"></span></button>
+              <button class="tw-btn tw-sk s1" data-tslot="1" type="button"><span class="nm">技2</span><span class="cd"></span></button>
+              <button class="tw-btn tw-sk s2" data-tslot="2" type="button"><span class="nm">技3</span><span class="cd"></span></button>
+              <button class="tw-btn tw-sk s3" data-tslot="3" type="button"><span class="nm">技4</span><span class="cd"></span></button>
+              <button class="tw-btn tw-ult" id="xx-t-domain" type="button"><span class="ic">${SVG_ICONS.crown}</span><span class="cd"></span></button>
+              <button class="tw-btn tw-util tw-flight" id="xx-t-flight" type="button"><span class="ic">${SVG_ICONS.flight}</span></button>
+              <button class="tw-btn tw-util tw-med" id="xx-t-meditate" type="button"><span class="ic">${SVG_ICONS.lotus}</span></button>
+              <button class="tw-btn tw-util tw-heal" id="xx-t-heal" type="button"><span class="ic">${SVG_ICONS.pill}</span><span class="cnt">0</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 区域/破境横幅 -->
+      <div class="scene-banner hidden" id="xx-banner">
+        <div class="banner-title" id="xx-banner-title"></div>
+        <div class="banner-sub" id="xx-banner-sub"></div>
+      </div>
+
+      <!-- 轻量提示栈 -->
+      <div class="toast-stack" id="xx-toasts"></div>
+
+      <!-- 通用国风模态窗口 -->
+      <div class="modal-backdrop hidden" id="xx-modal-wrap">
+        <div class="modal-card" id="xx-modal-card"></div>
+      </div>
+
+      <!-- 新国风青绿水墨启程封面 -->
+      <div class="title-screen" id="xx-title">
+        <div class="title-card">
+          <div class="title-seal">山海仙途</div>
+          <h1 class="title-main">山海问道</h1>
+          <p class="title-sub">青绿水墨无缝 ARPG · 五域秘境 · 实景天雷渡劫 · 御剑飞升</p>
+
+          ${
+            hasSave
+              ? `<button class="btn-primary btn-continue" id="xx-continue-btn" type="button">续写仙缘（读取上次存档）</button>`
+              : ''
+          }
+
+          <div class="title-setup">
+            <div class="name-row">
+              <label for="xx-name-input">道号</label>
+              <input id="xx-name-input" type="text" maxlength="10" value="${RANDOM_NAMES[0]}" />
+              <button class="btn-ghost" id="xx-rand-name" type="button">换一雅号</button>
+            </div>
+
+            <div class="path-label">择一初修流派（踏入仙途后四派功法可自由混搭）</div>
+            <div class="path-grid" id="xx-path-grid">
+              ${(['sword', 'thunder', 'frost', 'body'] as PathId[])
+                .map((pid) => {
+                  const m = PATH_META[pid];
+                  return `
+                    <button class="path-card ${pid === 'sword' ? 'selected' : ''}" data-path="${pid}" type="button" style="--pcol:${m.color}">
+                      <div class="path-name">${m.name}</div>
+                      <div class="path-desc">${m.desc}</div>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+
+            <button class="btn-primary btn-start" id="xx-start-btn" type="button">
+              ${hasSave ? '重开新档 · 踏入仙途' : '踏入仙途 · 问道长生'}
+            </button>
+          </div>
         </div>
       </div>
     `;
+
+    // 绑定所有常用引用
+    this.hudEl = this.root.querySelector('#xx-hud')!;
+    this.titleEl = this.root.querySelector('#xx-title')!;
+    this.modalWrapEl = this.root.querySelector('#xx-modal-wrap')!;
+    this.modalCardEl = this.root.querySelector('#xx-modal-card')!;
+    this.toastStackEl = this.root.querySelector('#xx-toasts')!;
+    this.bannerEl = this.root.querySelector('#xx-banner')!;
+    this.miniMapCanvas = this.root.querySelector('#xx-minimap')!;
+    this.touchLayerEl = this.root.querySelector('#xx-touch-layer')!;
+    this.desktopBarEl = this.root.querySelector('#xx-desktop-bar')!;
+
+    this.elPlayerName = this.root.querySelector('#xx-name')!;
+    this.elRealmBadge = this.root.querySelector('#xx-realm')!;
+    this.elPowerText = this.root.querySelector('#xx-power')!;
+    this.elStoneText = this.root.querySelector('#xx-stones')!;
+    this.elHpFill = this.root.querySelector('#xx-hp-fill')!;
+    this.elHpVal = this.root.querySelector('#xx-hp-val')!;
+    this.elQiFill = this.root.querySelector('#xx-qi-fill')!;
+    this.elQiVal = this.root.querySelector('#xx-qi-val')!;
+    this.elExpFill = this.root.querySelector('#xx-exp-fill')!;
+    this.elExpVal = this.root.querySelector('#xx-exp-val')!;
+    this.elBreakBtn = this.root.querySelector('#xx-break-btn')!;
+    this.elQuestTitle = this.root.querySelector('#xx-q-title')!;
+    this.elQuestObj = this.root.querySelector('#xx-q-obj')!;
+    this.elQuestMeta = this.root.querySelector('#xx-q-meta')!;
+    this.elLocationText = this.root.querySelector('#xx-loc')!;
+
+    this.elBossBar = this.root.querySelector('#xx-boss-bar')!;
+    this.elBossName = this.root.querySelector('#xx-boss-name')!;
+    this.elBossPhase = this.root.querySelector('#xx-boss-phase')!;
+    this.elBossFill = this.root.querySelector('#xx-boss-fill')!;
+    this.elBossHpText = this.root.querySelector('#xx-boss-hp')!;
+
+    this.elTribBar = this.root.querySelector('#xx-trib-bar')!;
+    this.elTribTitle = this.root.querySelector('#xx-trib-title')!;
+    this.elTribFill = this.root.querySelector('#xx-trib-fill')!;
+    this.elTribSub = this.root.querySelector('#xx-trib-sub')!;
+
+    this.elInteractPrompt = this.root.querySelector('#xx-interact-btn')!;
+    this.elTouchInteract = this.root.querySelector('#xx-t-interact')!;
+    this.elDesktopSkillBtns = Array.from(this.root.querySelectorAll('.dock-btn.skill'));
+    this.elTouchSkillBtns = Array.from(this.root.querySelectorAll('.tw-sk'));
+    this.elDomainBtn = this.root.querySelector('#xx-domain-btn')!;
+    this.elTouchDomainBtn = this.root.querySelector('#xx-t-domain')!;
+    this.elFlightBtn = this.root.querySelector('#xx-flight-btn')!;
+    this.elTouchFlightBtn = this.root.querySelector('#xx-t-flight')!;
+    this.elDashBtn = this.root.querySelector('#xx-dash-btn')!;
+    this.elTouchDashBtn = this.root.querySelector('#xx-t-dash')!;
+    this.elPill0Btn = this.root.querySelector('#xx-pill-0')!;
+    this.elPill1Btn = this.root.querySelector('#xx-pill-1')!;
+    this.elTouchHealBtn = this.root.querySelector('#xx-t-heal')!;
+    this.elMuteBtn = this.root.querySelector('#xx-mute-btn')!;
+    this.elTouchToggleBtn = this.root.querySelector('#xx-touch-btn')!;
   }
 
-  private renderMarket(settlement: Settlement, inventory: Inventory): void {
-    const stones = inventory.items.find((item) => item.id === 'spirit-stone')?.quantity ?? 0;
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">${settlement.name} · 集市</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div class="market-balance">下品灵石：<strong>${stones}</strong></div>
-      <div class="market-list">
-        ${settlement.marketInventory
-          .map(
-            (item) => `
-          <div class="market-item">
-            <div>
-              <div class="market-item__name">${item.name}</div>
-              <div class="market-item__desc">${item.category} · ${item.description}</div>
-              <div class="market-item__meta">价格 ${item.price} · 库存 ${item.stock}</div>
-            </div>
-            <button type="button" data-buy="${item.itemId}" ${item.stock <= 0 ? 'disabled' : ''}>购买</button>
-          </div>`,
-          )
-          .join('')}
-      </div>
-    `;
-  }
-
-  private renderTeleport(inventory: Inventory): void {
-    const stones = inventory.items.find((item) => item.id === 'spirit-stone')?.quantity ?? 0;
-    const unlocked = this.teleportNodes.filter((node) => node.unlocked);
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">传送阵</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div class="market-balance">下品灵石：<strong>${stones}</strong> · 传送费用 12</div>
-      <div class="market-list">
-        ${unlocked
-          .map(
-            (node) => `
-          <div class="market-item">
-            <div>
-              <div class="market-item__name">${node.name}</div>
-              <div class="market-item__desc">${node.kind === 'sect' ? '宗门传送阵' : '城镇传送阵'} · 坐标 ${node.x}, ${node.y}</div>
-            </div>
-            <button type="button" data-teleport="${node.id}" ${node.id === this.currentTeleportNodeId ? 'disabled' : ''}>传送</button>
-          </div>`,
-          )
-          .join('')}
-      </div>
-    `;
-  }
-
-  private renderInn(inn: RoadsideInn, inventory: Inventory): void {
-    const stones = inventory.items.find((item) => item.id === 'spirit-stone')?.quantity ?? 0;
-    const services = [
-      { id: 'rest', name: '住宿休息', meta: `价格 ${inn.price}`, desc: '恢复全部气血，推进少许时间。' },
-      { id: 'wine_mana', name: '饮竹叶灵酒', meta: '价格 8', desc: '清冽温和，恢复 60 点灵力。' },
-      { id: 'wine_exp', name: '饮百花灵酿', meta: '价格 18', desc: '花气入脉，获得 45 点经验。经验已满时不会饮用。' },
-      { id: 'wine_body', name: '饮烈阳烧', meta: '价格 24', desc: '酒性炽烈，恢复 35 气血与 25 灵力，并获得 20 点经验。' },
-      { id: 'rumor', name: '打探情报', meta: '价格 3', desc: '向掌柜和行脚客打听附近传闻，为后续任务系统预留入口。' },
-    ] as const;
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">${inn.name}</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div class="market-balance">下品灵石：<strong>${stones}</strong></div>
-      <div class="market-list">
-        ${services
-          .map(
-            (service) => `
-          <div class="market-item">
-            <div>
-              <div class="market-item__name">${service.name}</div>
-              <div class="market-item__desc">${service.desc}</div>
-              <div class="market-item__meta">${service.meta}</div>
-            </div>
-            <button type="button" data-inn-service="${service.id}">选择</button>
-          </div>`,
-          )
-          .join('')}
-      </div>
-    `;
-  }
-
-  private renderSect(sect: Sect, player: Player, inventory: Inventory): void {
-    const stones = inventory.items.find((item) => item.id === 'spirit-stone')?.quantity ?? 0;
-    const membership = player.sectMembership;
-    const isMember = membership?.sectId === sect.id;
-    const rank = isMember ? membership.rank : '外人';
-    const discount = isMember ? sectRankDiscount(membership.rank) : 1.18;
-    const hostile = (sect.relations.hostileNames?.length ? sect.relations.hostileNames : sect.relations.hostile.map((id) => this.sectNameById(id))).join('、') || '暂无明确敌宗';
-    const friendly = (sect.relations.friendlyNames?.length ? sect.relations.friendlyNames : sect.relations.friendly.map((id) => this.sectNameById(id))).join('、') || '暂无盟友';
-    const tasks = this.sectTasks.filter((task) => task.sectId === sect.id);
-    this.panel.innerHTML = `
-      <div class="panel__head">
-        <div class="panel__title">${sect.name} · 宗门</div>
-        <button type="button" data-close>关闭</button>
-      </div>
-      <div class="sect-summary">
-        <div><strong>身份</strong> ${isMember ? `${membership.rank} · 功勋 ${membership.merit}` : '散修 / 外人'}</div>
-        <div><strong>绝学</strong> ${sect.signatureSpellIds.map((id) => SPELL_LIBRARY.find((spell) => spell.id === id)?.name ?? id).join('、')}</div>
-        <div><strong>关系</strong> 友好：${friendly}；敌对：${hostile}</div>
-        <div><strong>折扣</strong> ${Math.round(discount * 100)}% · 灵石 ${stones}</div>
-      </div>
-      <div class="sect-actions">
-        <button type="button" data-join-sect="${sect.id}" ${isMember ? 'disabled' : ''}>拜入宗门</button>
-        <button type="button" data-sect-service="resources" ${isMember ? '' : 'disabled'}>领取月俸</button>
-        <button type="button" data-sect-service="pool" ${isMember ? '' : 'disabled'}>灵气池修炼</button>
-        <button type="button" data-sect-service="promote" ${isMember && membership.merit >= sectRankMeritThreshold(membership.rank) ? '' : 'disabled'}>晋升身份</button>
-      </div>
-      <h3>宗门商店</h3>
-      <div class="market-list">
-        ${sect.marketInventory
-          .map((item) => {
-            const rankOk = isMember && discipleRankIndex(membership.rank) >= discipleRankIndex(item.minRank);
-            const price = Math.max(1, Math.round(item.price * discount));
-            return `
-              <div class="market-item">
-                <div>
-                  <div class="market-item__name">${item.name}</div>
-                  <div class="market-item__desc">${item.category} · ${item.description}</div>
-                  <div class="market-item__meta">价格 ${price} · 库存 ${item.stock} · 需求 ${item.minRank}</div>
-                </div>
-                <button type="button" data-buy-sect="${item.itemId}" ${rankOk && item.stock > 0 ? '' : 'disabled'}>兑换</button>
-              </div>`;
-          })
-          .join('')}
-      </div>
-      <h3>宗门任务</h3>
-      <div class="sect-actions">
-        <button type="button" data-accept-task="gather" ${isMember ? '' : 'disabled'}>采摘灵药</button>
-        <button type="button" data-accept-task="hunt" ${isMember ? '' : 'disabled'}>清剿妖兽</button>
-        <button type="button" data-accept-task="rival" ${isMember ? '' : 'disabled'}>挑战敌宗</button>
-      </div>
-      <div class="market-list">
-        ${tasks
-          .map(
-            (task) => `
-          <div class="market-item">
-            <div>
-              <div class="market-item__name">${task.title}</div>
-              <div class="market-item__desc">${task.description}</div>
-              <div class="market-item__meta">目标 ${task.targetName} · 进度 ${task.progress}/${task.required} · 奖励功勋 ${task.rewardMerit}</div>
-            </div>
-            <button type="button" data-claim-task="${task.id}" ${task.progress >= task.required ? '' : 'disabled'}>${task.completed ? '已完成' : '交付'}</button>
-          </div>`,
-          )
-          .join('') || '<div class="market-item"><div>暂无已接任务</div></div>'}
-      </div>
-    `;
-  }
-
-  private renderItemCell(item: ItemStack): string {
-    const canEquip = item.itemType === 'equipment' && item.equipmentSlot;
-    const canUse = item.itemType === 'consumable';
-    const canLearn = (item.itemType === 'manual' || item.itemType === 'spellbook') && item.spellId;
-    return `
-      <div class="item-cell" ${this.tooltipAttrs(this.itemTooltip(item))}>
-        <div>
-          <div class="item-cell__name">${item.name}</div>
-          <div class="item-cell__qty">${item.category} ×${item.quantity}</div>
-          <div class="item-cell__desc">${item.description}</div>
-          ${item.stats ? `<div class="item-cell__meta">${this.statsText(item)}</div>` : ''}
-        </div>
-        <div class="item-cell__actions">
-          ${canEquip ? `<button type="button" data-equip="${item.id}">装备</button>` : ''}
-          ${canUse ? `<button type="button" data-use="${item.id}">服用</button>` : ''}
-          ${canLearn ? `<button type="button" data-learn="${item.id}">学习</button>` : ''}
-        </div>
-      </div>`;
-  }
-
-  private handlePanelClick(event: MouseEvent): void {
-    const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
-    if (!button || !this.panel.contains(button)) return;
-    if (button.hasAttribute('data-close')) {
-      this.panelMode = null;
-      this.panel.hidden = true;
-      this.panelDirty = false;
-      return;
-    }
-    const filter = button.dataset.filter as ItemCategory | '全部' | undefined;
-    if (filter) {
-      this.inventoryFilter = filter;
-      this.panelDirty = true;
-      if (this.lastPlayer && this.lastInventory) {
-        this.renderPanel(this.lastPlayer, this.lastInventory);
+  private bindControls(): void {
+    // 启程页事件
+    const nameInput = this.root.querySelector('#xx-name-input') as HTMLInputElement;
+    this.root.querySelector('#xx-rand-name')?.addEventListener('click', () => {
+      nameInput.value = RANDOM_NAMES[Math.floor(Math.random() * RANDOM_NAMES.length)];
+    });
+    this.root.querySelectorAll('.path-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedStartPath = (btn as HTMLElement).dataset.path as PathId;
+        this.root.querySelectorAll('.path-card').forEach((b) => b.classList.remove('selected'));
+        btn.classList.add('selected');
+      });
+    });
+    this.root.querySelector('#xx-continue-btn')?.addEventListener('click', () => {
+      if (this.engine.loadFromSave()) {
+        this.enterPlayingState();
       }
-    }
-    const buyId = button.dataset.buy;
-    if (buyId && this.activeSettlement && this.lastPlayer && this.lastInventory) {
-      const item = this.activeSettlement.marketInventory.find((entry) => entry.itemId === buyId);
-      if (!item) return;
-      this.showToast(this.actions.onBuyMarketItem(this.activeSettlement, item));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const equipId = button.dataset.equip;
-    if (equipId && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onEquipItem(equipId));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const unequipSlot = button.dataset.unequip as EquipmentSlot | undefined;
-    if (unequipSlot && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onUnequipSlot(unequipSlot));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const useId = button.dataset.use;
-    if (useId && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onUseItem(useId));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const learnId = button.dataset.learn;
-    if (learnId && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onLearnItem(learnId));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const teleportId = button.dataset.teleport;
-    if (teleportId && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onTeleport(Number(teleportId)));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const innService = button.dataset.innService as 'rest' | 'wine_mana' | 'wine_exp' | 'wine_body' | 'rumor' | undefined;
-    if (innService && this.activeInn && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onInnService(this.activeInn, innService));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    if (button.dataset.joinSect && this.activeSect && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onJoinSect(this.activeSect), 3600);
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const sectService = button.dataset.sectService as 'resources' | 'pool' | 'promote' | undefined;
-    if (sectService && this.activeSect && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onSectService(this.activeSect, sectService), 3200);
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const sectBuyId = button.dataset.buySect;
-    if (sectBuyId && this.activeSect && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onBuySectItem(this.activeSect, sectBuyId));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const taskType = button.dataset.acceptTask as 'gather' | 'hunt' | 'rival' | undefined;
-    if (taskType && this.activeSect && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onAcceptSectTask(this.activeSect, taskType), 3200);
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const claimTaskId = button.dataset.claimTask;
-    if (claimTaskId && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onClaimSectTask(claimTaskId));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    if (button.hasAttribute('data-breakthrough') && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onBreakthrough());
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    const talent = button.dataset.talent as 'attack' | 'defense' | 'mana' | 'hp' | undefined;
-    if (talent && this.lastPlayer && this.lastInventory) {
-      this.showToast(this.actions.onAddTalent(talent));
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
-    if (button.hasAttribute('data-redeem-submit') && this.lastPlayer && this.lastInventory) {
-      const input = this.panel.querySelector<HTMLInputElement>('[data-redeem-code]');
-      this.showToast(this.actions.onRedeemCode(input?.value.trim() ?? ''));
-      if (input) input.value = '';
-      this.panelDirty = true;
-      this.renderPanel(this.lastPlayer, this.lastInventory);
-    }
+    });
+    this.root.querySelector('#xx-start-btn')?.addEventListener('click', () => {
+      this.engine.startNewGame(nameInput.value, this.selectedStartPath);
+      this.enterPlayingState();
+    });
+
+    // HUD 常用按钮
+    this.elBreakBtn.addEventListener('click', () => this.engine.tryBreakthrough());
+    this.root.querySelector('#xx-q-nav')?.addEventListener('click', () => this.engine.startAutoPathToQuest());
+    this.root.querySelector('#xx-minimap-btn')?.addEventListener('click', () => this.openPanel('map'));
+
+    this.root.querySelectorAll('.tool-btn[data-panel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = (btn as HTMLElement).dataset.panel as PanelKind;
+        this.togglePanel(p);
+      });
+    });
+
+    this.elMuteBtn.addEventListener('click', () => {
+      this.muted = this.onToggleMute();
+      this.elMuteBtn.innerHTML = `<span class="ic">${this.muted ? SVG_ICONS.soundOff : SVG_ICONS.soundOn}</span>`;
+    });
+
+    this.elTouchToggleBtn.addEventListener('click', () => {
+      this.setTouchMode(!this.touchMode);
+    });
+
+    this.root.querySelector('#xx-fs-btn')?.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+
+    // 桌面底部栏按钮点击
+    this.elInteractPrompt.addEventListener('click', () => this.engine.interactNearest());
+    this.elPill0Btn.addEventListener('click', () => this.engine.useQuickPill(0));
+    this.elPill1Btn.addEventListener('click', () => this.engine.useQuickPill(1));
+    this.elDesktopSkillBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => this.engine.castSkill(idx));
+    });
+    this.elDomainBtn.addEventListener('click', () => this.engine.castDomain());
+    this.elDashBtn.addEventListener('click', () => {
+      const mv = this.input.getMoveVector();
+      this.engine.dash(mv.x, mv.y);
+    });
+    this.elFlightBtn.addEventListener('click', () => this.engine.toggleSwordFlight());
+    this.root.querySelector('#xx-meditate-btn')?.addEventListener('click', () => this.engine.toggleMeditate());
+
+    // 移动端触控轮盘
+    this.bindTouchJoystick();
+    const atkBtn = this.root.querySelector('#xx-t-atk')!;
+    atkBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.input.touchAttackHeld = true;
+      this.engine.basicAttack();
+    });
+    const endAtk = () => {
+      this.input.touchAttackHeld = false;
+    };
+    atkBtn.addEventListener('pointerup', endAtk);
+    atkBtn.addEventListener('pointercancel', endAtk);
+    atkBtn.addEventListener('pointerleave', endAtk);
+
+    this.elTouchDashBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const mv = this.input.getMoveVector();
+      this.engine.dash(mv.x, mv.y);
+    });
+    this.elTouchSkillBtns.forEach((btn, idx) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.engine.castSkill(idx);
+      });
+    });
+    this.elTouchDomainBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.castDomain();
+    });
+    this.elTouchFlightBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.toggleSwordFlight();
+    });
+    this.root.querySelector('#xx-t-meditate')?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.toggleMeditate();
+    });
+    this.elTouchHealBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.useQuickPill(0);
+    });
+    this.elTouchInteract.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine.interactNearest();
+    });
+
+    // 弹窗背景关闭与内部代理事件
+    this.modalWrapEl.addEventListener('click', (e) => {
+      if (e.target === this.modalWrapEl) this.closePanel();
+    });
+    this.modalCardEl.addEventListener('click', (e) => this.handleModalAction(e));
   }
 
-  private handleCombatClick(event: MouseEvent): void {
-    const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
-    if (!button || !this.combat.contains(button)) return;
-    if (button.hasAttribute('data-combat-close')) {
-      this.actions.onCombatAction({ type: 'close' });
-      return;
-    }
-    if (button.dataset.combatAction === 'attack') this.actions.onCombatAction({ type: 'attack' });
-    if (button.dataset.combatAction === 'flee') this.actions.onCombatAction({ type: 'flee' });
-    if (button.dataset.combatSpell) this.actions.onCombatAction({ type: 'spell', id: button.dataset.combatSpell });
-    if (button.dataset.combatTalisman) this.actions.onCombatAction({ type: 'talisman', id: button.dataset.combatTalisman });
-    if (button.dataset.combatItem) this.actions.onCombatAction({ type: 'item', id: button.dataset.combatItem });
-  }
+  private bindTouchJoystick(): void {
+    const zone = this.root.querySelector('#xx-joy-zone') as HTMLElement;
+    const base = this.root.querySelector('#xx-joy-base') as HTMLElement;
+    const knob = this.root.querySelector('#xx-joy-knob') as HTMLElement;
 
-  private handleTooltipMove(event: PointerEvent): void {
-    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-tooltip-title]');
-    if (!target || (!this.panel.contains(target) && !this.combat.contains(target))) {
-      this.hideTooltip();
-      return;
-    }
-    const title = target.dataset.tooltipTitle ?? '';
-    const body = target.dataset.tooltipBody ?? '';
-    const meta = target.dataset.tooltipMeta ?? '';
-    this.tooltip.innerHTML = `
-      <div class="tooltip__title">${title}</div>
-      ${meta ? `<div class="tooltip__meta">${meta}</div>` : ''}
-      ${body ? `<div class="tooltip__body">${body}</div>` : ''}
-    `;
-    this.tooltip.hidden = false;
-    this.positionTooltip(event.clientX, event.clientY);
-  }
+    let pointerId: number | null = null;
+    let originX = 0;
+    let originY = 0;
+    const maxR = 46;
 
-  private hideTooltip(): void {
-    if (this.tooltip) this.tooltip.hidden = true;
-  }
+    const reset = () => {
+      pointerId = null;
+      this.input.touchMove = { x: 0, y: 0 };
+      knob.style.transform = 'translate(-50%, -50%)';
+      base.classList.remove('active');
+    };
 
-  private positionTooltip(clientX: number, clientY: number): void {
-    const margin = 14;
-    const rect = this.tooltip.getBoundingClientRect();
-    let x = clientX + 16;
-    let y = clientY + 16;
-    if (x + rect.width + margin > window.innerWidth) x = clientX - rect.width - 16;
-    if (y + rect.height + margin > window.innerHeight) y = clientY - rect.height - 16;
-    this.tooltip.style.left = `${Math.max(margin, x)}px`;
-    this.tooltip.style.top = `${Math.max(margin, y)}px`;
-  }
+    zone.addEventListener('pointerdown', (e) => {
+      if (pointerId !== null) return;
+      e.preventDefault();
+      pointerId = e.pointerId;
+      zone.setPointerCapture(pointerId);
+      const rect = zone.getBoundingClientRect();
+      originX = Math.max(54, Math.min(rect.width - 54, e.clientX - rect.left));
+      originY = Math.max(54, Math.min(rect.height - 54, e.clientY - rect.top));
+      base.style.left = `${originX}px`;
+      base.style.top = `${originY}px`;
+      base.classList.add('active');
+    });
 
-  private renderDialogue(): void {
-    if (!this.activeNPC) return;
-    const node = this.activeNPC.profile.dialogue[this.activeNode] ?? this.activeNPC.profile.dialogue.root;
-    this.dialogue.hidden = false;
-    this.dialogue.innerHTML = `
-      <div class="dialogue__name">${this.activeNPC.profile.name} · ${this.activeNPC.profile.rank} · ${this.npcIdentityLabel(this.activeNPC)} · 好感 ${this.activeNPC.profile.favor}</div>
-      <div class="dialogue__text">${node.text}</div>
-      <div class="dialogue__choices">
-        ${node.choices.map((choice, index) => `<button type="button" data-choice="${index}">${choice.label}</button>`).join('')}
-      </div>
-    `;
-    this.dialogue.querySelectorAll<HTMLButtonElement>('[data-choice]').forEach((button) => {
-      button.addEventListener('click', () => this.chooseDialogue(node, Number(button.dataset.choice)));
+    zone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId) return;
+      e.preventDefault();
+      const rect = zone.getBoundingClientRect();
+      const dx = e.clientX - rect.left - originX;
+      const dy = e.clientY - rect.top - originY;
+      const d = Math.hypot(dx, dy);
+      const clamped = Math.min(maxR, d);
+      const nx = d > 1 ? dx / d : 0;
+      const ny = d > 1 ? dy / d : 0;
+      knob.style.transform = `translate(calc(-50% + ${nx * clamped}px), calc(-50% + ${ny * clamped}px))`;
+      this.input.touchMove = { x: (nx * clamped) / maxR, y: (ny * clamped) / maxR };
+    });
+
+    zone.addEventListener('pointerup', (e) => {
+      if (e.pointerId === pointerId) reset();
+    });
+    zone.addEventListener('pointercancel', (e) => {
+      if (e.pointerId === pointerId) reset();
     });
   }
 
-  private renderCombatant(combatant: CombatViewState['player'], hpPct: number, side: 'player' | 'enemy'): string {
-    const manaPct = Math.max(0, Math.min(100, (combatant.mana / Math.max(1, combatant.maxMana)) * 100));
+  enterPlayingState(): void {
+    this.titleVisible = false;
+    this.input.isTitleOpen = false;
+    this.titleEl.classList.add('hidden');
+    this.hudEl.classList.remove('hidden');
+  }
+
+  setTouchMode(enabled: boolean): void {
+    this.touchMode = enabled;
+    this.applyTouchModeClass();
+  }
+
+  private applyTouchModeClass(): void {
+    this.root.classList.toggle('mode-touch', this.touchMode);
+    this.touchLayerEl.classList.toggle('hidden', !this.touchMode);
+    this.desktopBarEl.classList.toggle('hidden', this.touchMode);
+    this.elTouchToggleBtn.classList.toggle('active', this.touchMode);
+  }
+
+  showToast(msg: string, tone: 'info' | 'good' | 'warn' | 'epic' = 'info'): void {
+    const el = document.createElement('div');
+    el.className = `toast-item tone-${tone}`;
+    el.textContent = msg;
+    this.toastStackEl.appendChild(el);
+    while (this.toastStackEl.children.length > 4) {
+      this.toastStackEl.firstElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      el.classList.add('fade');
+      window.setTimeout(() => el.remove(), 350);
+    }, 3200);
+  }
+
+  showBanner(title: string, subtitle: string): void {
+    if (this.bannerTimer) window.clearTimeout(this.bannerTimer);
+    this.root.querySelector('#xx-banner-title')!.textContent = title;
+    this.root.querySelector('#xx-banner-sub')!.textContent = subtitle;
+    this.bannerEl.classList.remove('hidden');
+    this.bannerTimer = window.setTimeout(() => {
+      this.bannerEl.classList.add('hidden');
+    }, 3400);
+  }
+
+  clearBanner(): void {
+    if (this.bannerTimer) window.clearTimeout(this.bannerTimer);
+    this.bannerEl.classList.add('hidden');
+  }
+
+  togglePanel(panel: PanelKind, payload?: string): void {
+    if (this.activePanel === panel && this.panelPayload === payload) {
+      this.closePanel();
+    } else {
+      this.openPanel(panel, payload);
+    }
+  }
+
+  openPanel(panel: PanelKind, payload?: string): void {
+    if (!panel) {
+      this.closePanel();
+      return;
+    }
+    this.clearBanner();
+    this.activePanel = panel;
+    this.panelPayload = payload;
+    if (panel === 'sect') {
+      this.sectViewId = (payload as SectId) || this.engine.player.sectId || 'qingyun_sect';
+    }
+    if (panel === 'npc') {
+      const def = payload ? NPCS[payload] : undefined;
+      this.npcLastReply = def?.greeting ?? '';
+    }
+    this.input.hasModalOpen = true;
+    this.modalWrapEl.classList.remove('hidden');
+    this.renderActiveModal();
+  }
+
+  closePanel(): void {
+    this.activePanel = null;
+    this.panelPayload = undefined;
+    this.input.hasModalOpen = false;
+    this.modalWrapEl.classList.add('hidden');
+  }
+
+  // === 每帧轻量增量刷新 HUD ===
+  syncHud(snap: EngineSnapshot, nowMs: number): void {
+    if (this.titleVisible) return;
+    const p = snap.player;
+    const c = snap.computed;
+    const stg = getRealmStage(p.realmIndex);
+
+    this.elPlayerName.textContent = p.ascended ? `${p.name} · 仙${p.ascensionLevel}` : p.name;
+    this.elRealmBadge.textContent = stg.fullName;
+    this.elPowerText.textContent = `战力 ${formatNum(c.combatPower)}`;
+    this.elStoneText.textContent = `灵石 ${formatNum(p.spiritStones)}`;
+
+    const hpPct = Math.max(0, Math.min(100, (p.hp / c.maxHp) * 100));
+    const qiPct = Math.max(0, Math.min(100, (p.qi / c.maxQi) * 100));
+    const expPct = Math.max(0, Math.min(100, (p.exp / stg.expRequired) * 100));
+    this.elHpFill.style.width = `${hpPct}%`;
+    this.elHpVal.textContent = `${Math.ceil(p.hp)}/${c.maxHp}${p.shield > 0 ? ` (+${Math.ceil(p.shield)})` : ''}`;
+    this.elQiFill.style.width = `${qiPct}%`;
+    this.elQiVal.textContent = `${Math.floor(p.qi)}/${c.maxQi}`;
+    this.elExpFill.style.width = `${expPct}%`;
+    this.elExpVal.textContent = p.realmIndex >= 19 ? '化神圆满' : `${Math.floor(p.exp)}/${stg.expRequired}`;
+
+    const canBreak = p.exp >= stg.expRequired && p.realmIndex < 19 && !snap.tribulation?.active;
+    this.elBreakBtn.classList.toggle('hidden', !canBreak);
+    if (canBreak) {
+      this.elBreakBtn.classList.toggle('is-trib', stg.isMajorPeak);
+      this.root.querySelector('#xx-break-label')!.textContent = stg.isMajorPeak ? '引动天劫渡劫' : '破境突破';
+    }
+
+    // 任务指引卡
+    if (snap.questGuide) {
+      this.elQuestTitle.textContent = snap.questGuide.title;
+      this.elQuestObj.textContent = snap.questGuide.objectiveText;
+      this.elQuestMeta.textContent = `进度 ${snap.questGuide.progressText} · 距约 ${snap.questGuide.distance} 丈${snap.autoPathActive ? '（寻路中）' : ''}`;
+    } else {
+      this.elQuestTitle.textContent = p.ascended ? `白日飞升 · 仙阶 ${p.ascensionLevel}` : '山海已定 · 自由问道';
+      this.elQuestObj.textContent = p.bossesDefeated.includes('boss_fentian')
+        ? '点击右上【仙途】可开启更高阶仙界试炼'
+        : '畅游五域秘境、斩妖尊、渡天劫直至飞升';
+      this.elQuestMeta.textContent = `斩妖 ${p.stats.kills} · 秘境首通 ${p.bossesDefeated.length}/5`;
+    }
+
+    this.elLocationText.textContent = `${snap.biomeName} · ${snap.timeLabel}`;
+
+    // Boss 血条
+    if (snap.activeBoss) {
+      const b = snap.activeBoss;
+      this.elBossBar.classList.remove('hidden');
+      this.elBossName.textContent = b.title ? `${b.name} · ${b.title}` : b.name;
+      this.elBossPhase.textContent = b.phase === 3 ? '终极狂暴' : b.phase === 2 ? '二阶真身' : '妖尊初临';
+      this.elBossFill.style.width = `${Math.max(0, (b.hp / b.maxHp) * 100)}%`;
+      this.elBossHpText.textContent = `${Math.ceil(b.hp)} / ${b.maxHp}`;
+    } else {
+      this.elBossBar.classList.add('hidden');
+    }
+
+    // 渡劫进度条
+    if (snap.tribulation?.active) {
+      const tr = snap.tribulation;
+      this.elTribBar.classList.remove('hidden');
+      this.elTribTitle.textContent = tr.spec.name;
+      this.elTribFill.style.width = `${Math.min(100, (tr.currentWave / tr.spec.waves) * 100)}%`;
+      this.elTribSub.textContent = `天雷第 ${tr.currentWave} / ${tr.spec.waves} 波 · 远离紫雷落点或瞬步闪避`;
+    } else {
+      this.elTribBar.classList.add('hidden');
+    }
+
+    // 交互胶囊按钮（桌面 + 移动）
+    if (snap.nearestInteract) {
+      this.elInteractPrompt.classList.remove('hidden');
+      this.root.querySelector('#xx-interact-text')!.textContent = snap.nearestInteract.label;
+      this.elTouchInteract.classList.remove('hidden');
+      this.root.querySelector('#xx-t-interact-text')!.textContent = snap.nearestInteract.label.split(' · ')[0];
+    } else {
+      this.elInteractPrompt.classList.add('hidden');
+      this.elTouchInteract.classList.add('hidden');
+    }
+
+    // 4 技能槽状态同步
+    p.equippedSkills.forEach((skId, i) => {
+      const sk = SKILLS[skId];
+      const cd = p.skillCooldowns[skId] ?? 0;
+      const cdTxt = cd > 0.05 ? cd.toFixed(1) : '';
+      const dBtn = this.elDesktopSkillBtns[i];
+      if (dBtn && sk) {
+        dBtn.querySelector('.name')!.textContent = sk.name.slice(0, 4);
+        dBtn.querySelector('.cd')!.textContent = cdTxt;
+        dBtn.style.setProperty('--skcol', sk.color);
+        dBtn.classList.toggle('cooling', cd > 0.05);
+        dBtn.classList.toggle('no-qi', p.qi < sk.qiCost);
+      }
+      const tBtn = this.elTouchSkillBtns[i];
+      if (tBtn && sk) {
+        tBtn.querySelector('.nm')!.textContent = sk.name.slice(0, 2);
+        tBtn.querySelector('.cd')!.textContent = cdTxt;
+        tBtn.style.setProperty('--skcol', sk.color);
+        tBtn.classList.toggle('cooling', cd > 0.05);
+      }
+    });
+
+    // 大招 / 御剑 / 闪避 / 丹药同步
+    const major = stg.majorIndex;
+    const domCd = p.domainCooldown > 0.05 ? p.domainCooldown.toFixed(0) : '';
+    this.elDomainBtn.classList.toggle('locked', major < 2);
+    this.elDomainBtn.classList.toggle('active-glow', p.domainActiveTimer > 0);
+    this.elDomainBtn.querySelector('.cd')!.textContent = major < 2 ? '金丹' : domCd;
+
+    this.elTouchDomainBtn.classList.toggle('locked', major < 2);
+    this.elTouchDomainBtn.querySelector('.cd')!.textContent = major < 2 ? '金丹' : domCd;
+
+    this.elFlightBtn.classList.toggle('locked', major < 1);
+    this.elFlightBtn.classList.toggle('active-glow', p.swordFlying);
+    this.elTouchFlightBtn.classList.toggle('locked', major < 1);
+    this.elTouchFlightBtn.classList.toggle('active-glow', p.swordFlying);
+
+    const dashCd = p.dashCooldown > 0.05 ? p.dashCooldown.toFixed(1) : '';
+    this.elDashBtn.querySelector('.cd')!.textContent = dashCd;
+    this.elTouchDashBtn.querySelector('.cd')!.textContent = dashCd;
+
+    const healCnt = (p.items.pill_heal_1 ?? 0) + (p.items.pill_heal_2 ?? 0);
+    const qiCnt = p.items.pill_qi_1 ?? 0;
+    this.elPill0Btn.querySelector('.cnt')!.textContent = String(healCnt);
+    this.elPill1Btn.querySelector('.cnt')!.textContent = String(qiCnt);
+    this.elTouchHealBtn.querySelector('.cnt')!.textContent = String(healCnt);
+
+    // 小地图每 120ms 刷新一次以省电
+    if (nowMs - this.lastMiniMapTime > 120) {
+      this.lastMiniMapTime = nowMs;
+      this.miniMap.render(this.miniMapCanvas, this.engine.getCurrentMap(), snap, this.engine.enemies);
+    }
+  }
+
+  // === 模态弹窗渲染 ===
+
+  private renderActiveModal(): void {
+    const panel = this.activePanel;
+    if (!panel) return;
+    if (panel === 'skills') this.modalCardEl.innerHTML = this.buildSkillsModal();
+    else if (panel === 'bag') this.modalCardEl.innerHTML = this.buildBagModal();
+    else if (panel === 'alchemy') this.modalCardEl.innerHTML = this.buildAlchemyModal();
+    else if (panel === 'sect') this.modalCardEl.innerHTML = this.buildSectModal();
+    else if (panel === 'companions') this.modalCardEl.innerHTML = this.buildCompanionsListModal();
+    else if (panel === 'npc') this.modalCardEl.innerHTML = this.buildNpcDialogModal(this.panelPayload ?? 'elder_taichu');
+    else if (panel === 'map') this.modalCardEl.innerHTML = this.buildWorldMapModal();
+    else if (panel === 'ascend') this.modalCardEl.innerHTML = this.buildAscendModal();
+  }
+
+  private modalHeader(title: string, sub: string): string {
     return `
-      <div class="combatant combatant--${side}">
-        <div class="combatant__name">${combatant.name}${combatant.rank ? ` · ${combatant.rank}` : ''}</div>
-        <div class="combatant__power">战力 ${combatant.power}</div>
-        <div class="combatant__bar combatant__bar--hp"><span style="width:${hpPct}%"></span></div>
-        <div class="combatant__stats">气血 ${combatant.hp}/${combatant.maxHp}</div>
-        <div class="combatant__bar combatant__bar--mana"><span style="width:${manaPct}%"></span></div>
-        <div class="combatant__stats">灵力 ${combatant.mana}/${combatant.maxMana}</div>
-        <div class="combatant__stats">攻 ${combatant.attack} · 防 ${combatant.defense} · 速 ${combatant.speed}</div>
+      <div class="m-head">
+        <div>
+          <h2 class="m-title">${title}</h2>
+          <div class="m-sub">${sub}</div>
+        </div>
+        <button class="m-close" data-act="close" type="button">${SVG_ICONS.close}</button>
       </div>
     `;
   }
 
-  private chooseDialogue(node: DialogueNode, index: number): void {
-    const npc = this.activeNPC;
-    if (!npc) return;
-    const choice = node.choices[index];
-    if (!choice) return;
-    if (choice.favorDelta) npc.profile.favor += choice.favorDelta;
-    switch (choice.action) {
-      case 'trade':
-        this.showToast(this.actions.onNPCAction(npc, 'trade'));
-        this.activeNode = 'root';
-        this.renderDialogue();
-        return;
-      case 'spar':
-        this.showToast(this.actions.onNPCAction(npc, 'spar'));
-        this.closeDialogue();
-        return;
-      case 'battle':
-        this.showToast(this.actions.onNPCAction(npc, 'battle'));
-        this.closeDialogue();
-        return;
-      case 'gift':
-        this.showToast(this.actions.onNPCAction(npc, 'gift'));
-        this.activeNode = 'root';
-        this.renderDialogue();
-        return;
+  private buildSkillsModal(): string {
+    const p = this.engine.player;
+    const major = getRealmStage(p.realmIndex).majorIndex;
+    const milestoneHtml = [
+      { req: 1, name: '筑基 · 御剑飞行 (F)', desc: '移速 +62%，飞越江河湖海与岩浆缝隙' },
+      { req: 2, name: '金丹 · 本命剑阵 (R)', desc: '十二柄飞剑领域大招，6.5 秒万剑斩敌' },
+      { req: 3, name: '元婴 · 元婴护法', desc: '金身元婴常驻自动索敌轰杀并大幅回灵' },
+      { req: 4, name: '化神 · 破界天威', desc: '普攻全段剑气穿透，攻击 +12%、暴击 +5%' },
+    ]
+      .map(
+        (m) => `
+        <div class="milestone-chip ${major >= m.req ? 'unlocked' : ''}">
+          <div class="ms-t">${major >= m.req ? '已觉醒 · ' : '未解锁 · '}${m.name}</div>
+          <div class="ms-d">${m.desc}</div>
+        </div>
+      `
+      )
+      .join('');
+
+    const equippedBar = p.equippedSkills
+      .map((id, i) => {
+        const s = SKILLS[id];
+        return `<div class="eq-skill-pill" style="--sk:${s?.color ?? '#6ef0c8'}"><b>${i + 1}号槽</b><span>${s?.name ?? '-'}</span></div>`;
+      })
+      .join('');
+
+    const cards = ALL_SKILL_LIST.map((sk) => {
+      const unlocked = p.unlockedSkills.includes(sk.id);
+      const eqIdx = p.equippedSkills.indexOf(sk.id);
+      const pathName = PATH_META[sk.path].name;
+      return `
+        <div class="item-row ${unlocked ? '' : 'locked'}" style="--ac:${sk.color}">
+          <div class="ir-main">
+            <div class="ir-title">
+              <span class="dot" style="background:${sk.color}"></span>
+              <strong>${sk.name}</strong>
+              <span class="tag">${pathName}</span>
+              ${eqIdx >= 0 ? `<span class="tag good">已装配 ${eqIdx + 1}号槽</span>` : ''}
+            </div>
+            <div class="ir-desc">${sk.description}（耗灵 ${sk.qiCost} · 冷却 ${sk.cooldown}s）</div>
+          </div>
+          <div class="ir-actions">
+            ${
+              unlocked
+                ? [0, 1, 2, 3]
+                    .map(
+                      (slot) =>
+                        `<button class="btn-mini ${eqIdx === slot ? 'active' : ''}" data-act="equip-skill" data-id="${sk.id}" data-slot="${slot}" type="button">槽${slot + 1}</button>`
+                    )
+                    .join('')
+                : `<span class="lock-hint">${sk.sectExclusive ? `需在${SECTS[sk.sectExclusive].name}宝库兑换` : `突破至第${sk.unlockMajorRealm + 1}大境自动领悟`}</span>`
+            }
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      ${this.modalHeader('功法神通与五境质变', '四大流派自由混搭入 1~4 号出战神通槽')}
+      <div class="m-body">
+        <div class="milestone-grid">${milestoneHtml}</div>
+        <div class="eq-skill-bar">${equippedBar}</div>
+        <div class="list-stack">${cards}</div>
+      </div>
+    `;
+  }
+
+  private buildBagModal(): string {
+    const p = this.engine.player;
+    const c = this.engine.computed;
+
+    const tabs = `
+      <div class="sub-tabs">
+        <button class="sub-tab ${this.bagSubTab === 'gear' ? 'active' : ''}" data-act="bag-tab" data-tab="gear" type="button">法宝佩带与淬炼 (${p.bagGear.length})</button>
+        <button class="sub-tab ${this.bagSubTab === 'items' ? 'active' : ''}" data-act="bag-tab" data-tab="items" type="button">丹药与灵材</button>
+        <button class="sub-tab ${this.bagSubTab === 'forge' ? 'active' : ''}" data-act="bag-tab" data-tab="forge" type="button">玄火炼器锻造炉</button>
+      </div>
+    `;
+
+    let content = '';
+    if (this.bagSubTab === 'gear') {
+      const equippedHtml = (['weapon', 'armor', 'talisman', 'artifact'] as EquipSlot[])
+        .map((slot) => {
+          const eq = p.equipment[slot];
+          if (!eq) {
+            return `<div class="gear-card empty"><div class="gc-slot">${SLOT_LABELS[slot]}</div><div class="gc-empty">尚未佩带</div></div>`;
+          }
+          const rar = RARITY_META[eq.rarity];
+          const tot = getEquipmentTotalStats(eq);
+          const enhCost = getEnhanceCost(eq);
+          return `
+            <div class="gear-card" style="--rc:${rar.color}">
+              <div class="gc-top">
+                <span class="gc-slot">${SLOT_LABELS[slot]} · ${rar.label}</span>
+                <strong style="color:${rar.color}">${eq.name}${eq.enhanceLevel > 0 ? ` +${eq.enhanceLevel}` : ''}</strong>
+              </div>
+              <div class="gc-stats">攻+${tot.atk} 防+${tot.def} 血+${tot.maxHp} 灵+${tot.maxQi}</div>
+              <div class="gc-affixes">
+                ${eq.affixes.map((a) => `<span>${a.label} +${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}</span>`).join('')}
+              </div>
+              <div class="gc-btns">
+                <button class="btn-mini" data-act="enhance-gear" data-id="${eq.uid}" type="button">淬炼+1 (${enhCost.stones}石/${ITEMS[enhCost.oreId]?.name}×${enhCost.oreCount})</button>
+                <button class="btn-mini" data-act="reforge-gear" data-id="${eq.uid}" type="button">洗词条 (洗炼石×1)</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      const bagHtml =
+        p.bagGear.length === 0
+          ? `<div class="empty-tip">行囊中暂无未佩带法宝。击杀妖兽/秘境妖尊或前往「炼器锻造炉」皆可获得极品词条法宝。</div>`
+          : p.bagGear
+              .map((eq) => {
+                const rar = RARITY_META[eq.rarity];
+                const tot = getEquipmentTotalStats(eq);
+                return `
+                  <div class="item-row">
+                    <div class="ir-main">
+                      <div class="ir-title">
+                        <strong style="color:${rar.color}">${eq.name}${eq.enhanceLevel > 0 ? ` +${eq.enhanceLevel}` : ''}</strong>
+                        <span class="tag">${SLOT_LABELS[eq.slot]} · ${rar.label}</span>
+                      </div>
+                      <div class="ir-desc">攻+${tot.atk} 防+${tot.def} 血+${tot.maxHp} · ${eq.affixes.map((a) => `${a.label}+${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}`).join(' / ')}</div>
+                    </div>
+                    <div class="ir-actions">
+                      <button class="btn-mini active" data-act="equip-gear" data-id="${eq.uid}" type="button">佩带</button>
+                      <button class="btn-mini danger" data-act="salvage-gear" data-id="${eq.uid}" type="button">分解</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      content = `
+        <div class="stat-summary">
+          <span>攻击 <b>${c.atk}</b></span>
+          <span>防御 <b>${c.def}</b></span>
+          <span>暴击 <b>${Math.round(c.critRate * 100)}%</b></span>
+          <span>冷却缩减 <b>${Math.round(c.cdr * 100)}%</b></span>
+          <span>洗炼石 <b>${p.items.stone_reforge ?? 0}</b></span>
+        </div>
+        <div class="gear-grid">${equippedHtml}</div>
+        <h3 class="sec-h">法宝行囊</h3>
+        <div class="list-stack">${bagHtml}</div>
+      `;
+    } else if (this.bagSubTab === 'items') {
+      const entries = Object.entries(p.items).filter(([, cnt]) => cnt > 0);
+      content =
+        entries.length === 0
+          ? `<div class="empty-tip">储物袋空空如也，去野外采摘灵草或历练吧！</div>`
+          : `<div class="list-stack">${entries
+              .map(([id, cnt]) => {
+                const def = ITEMS[id];
+                if (!def) return '';
+                const rar = RARITY_META[def.rarity];
+                const canUse = def.category === 'pill';
+                return `
+                  <div class="item-row">
+                    <div class="ir-main">
+                      <div class="ir-title">
+                        <span class="dot" style="background:${def.color}"></span>
+                        <strong style="color:${rar.color}">${def.name}</strong>
+                        <span class="tag">×${cnt}</span>
+                      </div>
+                      <div class="ir-desc">${def.description}</div>
+                    </div>
+                    <div class="ir-actions">
+                      ${canUse ? `<button class="btn-mini active" data-act="use-item" data-id="${id}" type="button">服用</button>` : `<span class="lock-hint">${def.category === 'breakthrough_pill' ? '渡劫自动护体' : '丹器灵材'}</span>`}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}</div>`;
+    } else {
+      content = `<div class="list-stack">${FORGE_TEMPLATES.map((tpl) => {
+        const ok = hasIngredients(p, tpl.ingredients, tpl.spiritStones);
+        const rar = RARITY_META[tpl.rarity];
+        const ingText = tpl.ingredients
+          .map((i) => `${ITEMS[i.itemId]?.name} ${p.items[i.itemId] ?? 0}/${i.count}`)
+          .join(' · ');
+        return `
+          <div class="item-row">
+            <div class="ir-main">
+              <div class="ir-title">
+                <strong style="color:${rar.color}">${tpl.name}</strong>
+                <span class="tag">${SLOT_LABELS[tpl.slot]} · ${rar.label}</span>
+              </div>
+              <div class="ir-desc">基础 攻+${tpl.baseAtk} 防+${tpl.baseDef} 血+${tpl.baseHp} · 耗材：${ingText} · 灵石 ${tpl.spiritStones}</div>
+            </div>
+            <div class="ir-actions">
+              <button class="btn-mini ${ok ? 'active' : ''}" data-act="forge-gear" data-id="${tpl.id}" type="button">开炉锻造</button>
+            </div>
+          </div>
+        `;
+      }).join('')}</div>`;
+    }
+
+    return `
+      ${this.modalHeader('储物法宝与玄火炼器', `灵石：${formatNum(p.spiritStones)} · 综合战力：${formatNum(c.combatPower)}`)}
+      <div class="m-body">${tabs}${content}</div>
+    `;
+  }
+
+  private buildAlchemyModal(): string {
+    const p = this.engine.player;
+    const rows = ALCHEMY_RECIPES.map((rec) => {
+      const ok = hasIngredients(p, rec.ingredients, rec.spiritStones);
+      const resDef = ITEMS[rec.resultItemId];
+      const rar = RARITY_META[resDef?.rarity ?? 'common'];
+      const ingHtml = rec.ingredients
+        .map((i) => {
+          const owned = p.items[i.itemId] ?? 0;
+          return `<span class="${owned >= i.count ? 'ok-ing' : 'lack-ing'}">${ITEMS[i.itemId]?.name} ${owned}/${i.count}</span>`;
+        })
+        .join(' ');
+      return `
+        <div class="item-row">
+          <div class="ir-main">
+            <div class="ir-title">
+              <span class="dot" style="background:${resDef?.color ?? '#6ef0c8'}"></span>
+              <strong style="color:${rar.color}">${rec.name}</strong>
+              <span class="tag">已拥有 ${p.items[rec.resultItemId] ?? 0}</span>
+            </div>
+            <div class="ir-desc">${rec.description}</div>
+            <div class="ing-line">${ingHtml} <span class="${p.spiritStones >= rec.spiritStones ? 'ok-ing' : 'lack-ing'}">灵石 ${rec.spiritStones}</span></div>
+          </div>
+          <div class="ir-actions">
+            <button class="btn-mini ${ok ? 'active' : ''}" data-act="craft-pill" data-id="${rec.id}" type="button">开炉炼丹</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      ${this.modalHeader('八卦丹炉 · 炼丹之道', `灵石：${formatNum(p.spiritStones)} · 渡大境天劫前务必炼制护劫灵丹`)}
+      <div class="m-body"><div class="list-stack">${rows}</div></div>
+    `;
+  }
+
+  private buildSectModal(): string {
+    const p = this.engine.player;
+    const sect = SECTS[this.sectViewId];
+    const isMine = p.sectId === sect.id;
+    const curRank = isMine ? sect.ranks[p.sectRank] : null;
+    const nextRank = isMine ? sect.ranks[p.sectRank + 1] : null;
+
+    const sectTabs = ALL_SECTS.map(
+      (s) => `
+      <button class="sub-tab ${s.id === this.sectViewId ? 'active' : ''}" data-act="sect-view" data-id="${s.id}" type="button">
+        ${s.name}${p.sectId === s.id ? ' (本宗)' : ''}
+      </button>
+    `
+    ).join('');
+
+    const bountyHtml = sect.bounties
+      .map((b) => {
+        const isCurrent = isMine && p.activeBounty?.bountyId === b.id;
+        return `
+          <div class="item-row">
+            <div class="ir-main">
+              <div class="ir-title"><strong>${b.title}</strong><span class="tag">贡献+${b.contributionReward} 灵石+${b.stoneReward}</span></div>
+              <div class="ir-desc">${b.description}${isCurrent ? `（当前进度 ${p.activeBounty!.progress}/${b.targetCount}）` : ''}</div>
+            </div>
+            <div class="ir-actions">
+              ${
+                isMine
+                  ? isCurrent
+                    ? `<button class="btn-mini active" data-act="claim-bounty" type="button">交割领赏</button>`
+                    : `<button class="btn-mini" data-act="accept-bounty" data-id="${b.id}" type="button">承接悬赏</button>`
+                  : `<span class="lock-hint">需拜入本宗</span>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const shopHtml = sect.shop
+      .map((sh) => {
+        const ownedSkill = sh.kind === 'skill' && p.unlockedSkills.includes(sh.refId);
+        return `
+          <div class="item-row">
+            <div class="ir-main">
+              <div class="ir-title"><strong>${sh.name}</strong><span class="tag">${sh.costContribution} 贡献 · 需${sect.ranks[sh.minRank]?.title}</span></div>
+              <div class="ir-desc">${sh.description}</div>
+            </div>
+            <div class="ir-actions">
+              ${
+                ownedSkill
+                  ? `<span class="tag good">已领悟</span>`
+                  : isMine
+                  ? `<button class="btn-mini active" data-act="buy-sect" data-id="${sh.id}" type="button">兑换</button>`
+                  : `<span class="lock-hint">本宗专属</span>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      ${this.modalHeader('四大仙门 · 宗门大殿', `当前宗门：${p.sectId ? `${SECTS[p.sectId].name} · ${SECTS[p.sectId].ranks[p.sectRank].title}（贡献 ${p.sectContribution}）` : '暂为散修，择一仙门拜入'}`)}
+      <div class="m-body">
+        <div class="sub-tabs">${sectTabs}</div>
+        <div class="sect-hero" style="--sc:${sect.color}">
+          <div>
+            <div class="sh-name">${sect.name} · <span>${sect.motto}</span></div>
+            <div class="sh-desc">${sect.description}</div>
+          </div>
+          <div class="sh-btns">
+            ${
+              !isMine
+                ? `<button class="btn-primary sm" data-act="join-sect" data-id="${sect.id}" type="button">${p.sectId ? '改投此宗' : '拜入宗门'}</button>`
+                : `
+                  <button class="btn-mini active" data-act="sect-spring" type="button">灵泉洗髓${p.springCooldown > 0 ? ` (${Math.ceil(p.springCooldown)}s)` : ''}</button>
+                  ${nextRank ? `<button class="btn-mini active" data-act="sect-promote" type="button">晋升${nextRank.title} (${nextRank.contributionRequired}贡献)</button>` : `<span class="tag good">${curRank?.title}</span>`}
+                `
+            }
+          </div>
+        </div>
+        <h3 class="sec-h">宗门悬赏榜</h3>
+        <div class="list-stack">${bountyHtml}</div>
+        <h3 class="sec-h">宗门宝库与镇宗绝学</h3>
+        <div class="list-stack">${shopHtml}</div>
+      </div>
+    `;
+  }
+
+  private buildCompanionsListModal(): string {
+    const p = this.engine.player;
+    const rows = ALL_NPCS.map((npc) => {
+      const aff = p.npcAffection[npc.id] ?? 0;
+      const recruited = p.activeCompanionId === npc.id;
+      const biomeName = BIOME_META[npc.biome].name;
+      return `
+        <div class="item-row">
+          <div class="ir-main">
+            <div class="ir-title">
+              <span class="dot" style="background:${npc.color}"></span>
+              <strong>${npc.name}</strong>
+              <span class="tag">${npc.title}</span>
+              <span class="tag">${biomeName}</span>
+              ${recruited ? `<span class="tag good">当前同行助战中</span>` : ''}
+            </div>
+            <div class="ir-desc">${npc.bio}</div>
+            ${npc.companionBonusDesc ? `<div class="ir-bonus">${npc.companionBonusDesc}（好感 ${aff}/${npc.recruitAffection ?? 40}）</div>` : ''}
+          </div>
+          <div class="ir-actions">
+            <button class="btn-mini" data-act="open-npc" data-id="${npc.id}" type="button">拜访奇遇</button>
+            ${
+              npc.role === 'companion'
+                ? `<button class="btn-mini ${recruited ? 'danger' : 'active'}" data-act="recruit-npc" data-id="${npc.id}" type="button">${recruited ? '暂别' : '邀同行'}</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      ${this.modalHeader('山海道友 · 奇遇与结伴助战', '好感度达标即可邀道侣/道友实时随行，提供光环并自动出招协战')}
+      <div class="m-body"><div class="list-stack">${rows}</div></div>
+    `;
+  }
+
+  private buildNpcDialogModal(npcId: string): string {
+    const npc = NPCS[npcId] ?? NPCS.elder_taichu;
+    const p = this.engine.player;
+    const aff = p.npcAffection[npc.id] ?? 0;
+    const recruited = p.activeCompanionId === npc.id;
+    const favItem = ITEMS[npc.favoriteGiftId];
+    const favCnt = p.items[npc.favoriteGiftId] ?? 0;
+
+    const choices = npc.encounters
+      .map((ch, idx) => {
+        const done = Boolean(ch.onceFlag && p.npcFlags[ch.onceFlag]);
+        return `
+          <button class="npc-choice-btn ${done ? 'done' : ''}" data-act="npc-choice" data-id="${npc.id}" data-idx="${idx}" type="button">
+            <span>${ch.label}</span>
+            ${done ? '<span class="tag">已论道</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+
+    const shopBlock =
+      npc.role === 'merchant'
+        ? `
+        <h3 class="sec-h">四海仙坊 · 现货直购（当前灵石 ${formatNum(p.spiritStones)}）</h3>
+        <div class="list-stack">
+          ${MERCHANT_STOCK.map((iid) => {
+            const it = ITEMS[iid];
+            return `
+              <div class="item-row">
+                <div class="ir-main">
+                  <div class="ir-title"><strong style="color:${RARITY_META[it.rarity].color}">${it.name}</strong><span class="tag">已有 ${p.items[iid] ?? 0}</span></div>
+                  <div class="ir-desc">${it.description}</div>
+                </div>
+                <div class="ir-actions">
+                  <button class="btn-mini active" data-act="buy-merchant" data-id="${iid}" type="button">${it.price} 灵石购入</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `
+        : '';
+
+    return `
+      ${this.modalHeader(`${npc.name} · ${npc.title}`, `好感度：${aff}${npc.recruitAffection ? `（满 ${npc.recruitAffection} 可邀同行）` : ''}`)}
+      <div class="m-body">
+        <div class="npc-quote" style="--nc:${npc.color}">“${this.npcLastReply || npc.greeting}”</div>
+        ${npc.companionBonusDesc ? `<div class="ir-bonus">${npc.companionBonusDesc}</div>` : ''}
+        <div class="npc-actions-row">
+          <button class="btn-mini active" data-act="gift-npc" data-id="${npc.id}" type="button">赠礼 · ${favItem?.name ?? '灵物'} (拥有 ${favCnt}，好感+15)</button>
+          ${
+            npc.role === 'companion'
+              ? `<button class="btn-mini ${recruited ? 'danger' : 'active'}" data-act="recruit-npc" data-id="${npc.id}" type="button">${recruited ? '暂别休整' : '邀请同行助战'}</button>`
+              : ''
+          }
+        </div>
+        <div class="npc-choices">${choices}</div>
+        ${shopBlock}
+      </div>
+    `;
+  }
+
+  private buildWorldMapModal(): string {
+    const p = this.engine.player;
+    const overworld = this.engine.maps.overworld;
+    const teleports = overworld.landmarks.filter((l) => l.kind === 'teleport');
+    const portals = overworld.landmarks.filter((l) => l.kind === 'cave_portal');
+
+    const tpHtml = teleports
+      .map((lm) => {
+        const unlocked = p.unlockedTeleports.includes(lm.id);
+        const bm = BIOME_META[lm.biome];
+        return `
+          <div class="item-row">
+            <div class="ir-main">
+              <div class="ir-title">
+                <span class="dot" style="background:${bm.color}"></span>
+                <strong>${lm.name}</strong>
+                <span class="tag">${bm.name}</span>
+              </div>
+              <div class="ir-desc">${bm.subtitle}</div>
+            </div>
+            <div class="ir-actions">
+              ${
+                unlocked
+                  ? `<button class="btn-mini active" data-act="teleport" data-id="${lm.id}" type="button">阵光瞬移</button>`
+                  : `<button class="btn-mini" data-act="autopath-lm" data-id="${lm.id}" type="button">罗盘引路</button>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const portalHtml = portals
+      .map((lm) => {
+        const bm = BIOME_META[lm.biome];
+        const caveMap = lm.targetMapId ? this.engine.maps[lm.targetMapId] : null;
+        const cleared = caveMap?.bossId ? p.bossesDefeated.includes(caveMap.bossId) : false;
+        return `
+          <div class="item-row">
+            <div class="ir-main">
+              <div class="ir-title">
+                <span class="dot" style="background:#c58aff"></span>
+                <strong>${lm.name}</strong>
+                ${cleared ? `<span class="tag good">妖尊已斩</span>` : `<span class="tag">${bm.name}</span>`}
+              </div>
+              <div class="ir-desc">${lm.subtitle}</div>
+            </div>
+            <div class="ir-actions">
+              <button class="btn-mini" data-act="autopath-lm" data-id="${lm.id}" type="button">引路前往</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      ${this.modalHeader('山海五域舆图 · 古传送阵与洞天秘境', p.mapId === 'overworld' ? '当前位于山海大世界，已点亮的古阵可免费瞬移' : '当前身处洞天秘境中，可点击下方直接脱离返回')}
+      <div class="m-body">
+        ${p.mapId !== 'overworld' ? `<button class="btn-primary sm" data-act="leave-cave" type="button" style="margin-bottom:12px;">催动归途符 · 立刻返回山海大世界</button>` : ''}
+        <h3 class="sec-h">五域古传送阵</h3>
+        <div class="list-stack">${tpHtml}</div>
+        <h3 class="sec-h">五大洞天秘境与妖尊</h3>
+        <div class="list-stack">${portalHtml}</div>
+      </div>
+    `;
+  }
+
+  private buildAscendModal(): string {
+    const p = this.engine.player;
+    const stg = getRealmStage(p.realmIndex);
+    const canAscend = p.bossesDefeated.includes('boss_fentian');
+    const nextTrib = stg.isMajorPeak ? TRIBULATIONS[stg.majorIndex + 1] : null;
+
+    return `
+      ${this.modalHeader('问道仙途 · 境界战绩与白日飞升', `${p.name} · ${stg.fullName}${p.ascended ? ` · 仙阶第 ${p.ascensionLevel} 重` : ''}`)}
+      <div class="m-body">
+        <div class="stat-summary">
+          <span>斩妖总数 <b>${p.stats.kills}</b></span>
+          <span>采集灵物 <b>${p.stats.gathers}</b></span>
+          <span>开炉炼丹 <b>${p.stats.pillsCrafted}</b></span>
+          <span>渡劫成功 <b>${p.stats.tribulationsPassed}</b></span>
+          <span>秘境妖尊 <b>${p.bossesDefeated.length}/5</b></span>
+        </div>
+
+        ${
+          nextTrib
+            ? `<div class="ascend-box">
+                <h3>下一场天劫：${nextTrib.name}</h3>
+                <p>需修为圆满（${Math.floor(p.exp)}/${stg.expRequired}），建议战力 ${nextTrib.recommendedPower}，推荐备好【${ITEMS[nextTrib.breakthroughPillId]?.name}】。</p>
+                <p class="good-note">突破质变：${nextTrib.rewardText}</p>
+              </div>`
+            : ''
+        }
+
+        <div class="ascend-box ${canAscend ? 'ready' : ''}">
+          <h3>白日飞升 · 诸天仙界试炼</h3>
+          <p>${
+            canAscend
+              ? '你已斩灭焚天灭世魔尊，仙门为你洞开！点击飞升可永久强化全属性，并开启更高难度的五大仙界试炼秘境。'
+              : '斩杀西方焚天魔域终极魔尊「焚天灭世魔尊」后，即可踏碎虚空、开启白日飞升！'
+          }</p>
+          <div class="ascend-actions">
+            ${canAscend ? `<button class="btn-primary sm" data-act="do-ascend" type="button">白日飞升（冲击仙阶第 ${p.ascensionLevel + 1} 重）</button>` : ''}
+            <button class="btn-mini" data-act="manual-save" type="button">立刻手动存档</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private handleModalAction(e: Event): void {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const id = btn.dataset.id ?? '';
+
+    switch (act) {
       case 'close':
-        this.closeDialogue();
+        this.closePanel();
         return;
+      case 'equip-skill':
+        this.engine.equipSkillToSlot(id, Number(btn.dataset.slot ?? 0));
+        break;
+      case 'bag-tab':
+        this.bagSubTab = (btn.dataset.tab as 'gear' | 'items' | 'forge') || 'gear';
+        break;
+      case 'equip-gear':
+        this.engine.equipGearByUid(id);
+        break;
+      case 'enhance-gear':
+        this.engine.enhanceGearByUid(id);
+        break;
+      case 'reforge-gear':
+        this.engine.reforgeGearByUid(id);
+        break;
+      case 'salvage-gear':
+        this.engine.salvageGearByUid(id);
+        break;
+      case 'forge-gear':
+        this.engine.forgeEquipmentById(id);
+        break;
+      case 'use-item':
+        this.engine.useInventoryItem(id);
+        break;
+      case 'craft-pill':
+        this.engine.craftPillById(id);
+        break;
+      case 'sect-view':
+        this.sectViewId = id as SectId;
+        break;
+      case 'join-sect':
+        this.engine.joinSectById(id as SectId);
+        break;
+      case 'accept-bounty':
+        this.engine.acceptBounty(id);
+        break;
+      case 'claim-bounty':
+        this.engine.claimBounty();
+        break;
+      case 'sect-promote':
+        this.engine.promoteSect();
+        break;
+      case 'sect-spring':
+        this.engine.useSectSpring();
+        break;
+      case 'buy-sect':
+        this.engine.buySectEntry(id);
+        break;
+      case 'open-npc':
+        this.openPanel('npc', id);
+        return;
+      case 'npc-choice': {
+        const reply = this.engine.chooseNpcEncounter(id, Number(btn.dataset.idx ?? 0));
+        if (reply) this.npcLastReply = reply;
+        if (NPCS[id]?.encounters[Number(btn.dataset.idx ?? 0)]?.triggerSpar) {
+          this.closePanel();
+          return;
+        }
+        break;
+      }
+      case 'gift-npc':
+        this.engine.giftNpc(id);
+        break;
+      case 'recruit-npc':
+        this.engine.recruitOrDismissCompanion(id);
+        break;
+      case 'buy-merchant':
+        this.engine.buyMerchantItem(id);
+        break;
+      case 'teleport':
+        if (this.engine.teleportToLandmark(id)) {
+          this.closePanel();
+          return;
+        }
+        break;
+      case 'autopath-lm': {
+        const lm = this.engine.maps.overworld.landmarks.find((l) => l.id === id);
+        if (lm) {
+          if (this.engine.player.mapId !== 'overworld') {
+            this.engine.enterMap('overworld');
+          }
+          this.engine.startAutoPathToPoint(lm.x, lm.y);
+          this.showToast(`罗盘已锁定【${lm.name}】，自动引路中`, 'info');
+          this.closePanel();
+          return;
+        }
+        break;
+      }
+      case 'leave-cave':
+        this.engine.enterMap('overworld');
+        this.closePanel();
+        return;
+      case 'do-ascend':
+        if (this.engine.performAscension()) {
+          this.closePanel();
+          return;
+        }
+        break;
+      case 'manual-save':
+        this.engine.saveNow();
+        this.showToast('仙缘存档已刻录于玉简之中', 'good');
+        break;
     }
-    if (choice.next) {
-      this.activeNode = choice.next;
-      this.renderDialogue();
-    }
-  }
 
-  private weatherLabel(weather: string): string {
-    switch (weather) {
-      case 'rain':
-        return '灵雨';
-      case 'fog':
-        return '薄雾';
-      case 'wind':
-        return '山风';
-      default:
-        return '晴';
-    }
-  }
-
-  private sectFacilityLabel(sect: Sect, x: number, y: number): string {
-    if (Math.hypot(sect.shop.x - x, sect.shop.y - y) < 4) return '宗门商店';
-    if (Math.hypot(sect.spiritPool.x - x, sect.spiritPool.y - y) < 4) return '灵气池';
-    if (Math.hypot(sect.taskBoard.x - x, sect.taskBoard.y - y) < 4) return '任务榜';
-    if (Math.hypot(sect.x - x, sect.y - y) < 6) return '宗门大殿';
-    return '';
-  }
-
-  private sectNameById(id: number): string {
-    return `宗门#${id + 1}`;
-  }
-
-  private npcIdentityLabel(npc: NPC): string {
-    if (npc.profile.identity === '门派弟子') {
-      return `${npc.profile.sectName ?? '未知宗门'}${npc.profile.discipleRank ? ` · ${npc.profile.discipleRank}` : ''}`;
-    }
-    return '散修';
-  }
-
-  private slotLabel(slot: string): string {
-    switch (slot) {
-      case 'weapon':
-        return '武器';
-      case 'armor':
-        return '法衣';
-      case 'talisman':
-        return '符物';
-      case 'boots':
-        return '靴履';
-      default:
-        return slot;
-    }
-  }
-
-  private statsText(item: Pick<ItemStack, 'stats'>): string {
-    if (!item.stats) return '';
-    const parts = [
-      item.stats.hp ? `气血 ${item.stats.hp > 0 ? '+' : ''}${item.stats.hp}` : '',
-      item.stats.mana ? `灵力 ${item.stats.mana > 0 ? '+' : ''}${item.stats.mana}` : '',
-      item.stats.attack ? `攻击 ${item.stats.attack > 0 ? '+' : ''}${item.stats.attack}` : '',
-      item.stats.defense ? `防御 ${item.stats.defense > 0 ? '+' : ''}${item.stats.defense}` : '',
-      item.stats.speed ? `速度 ${item.stats.speed > 0 ? '+' : ''}${item.stats.speed}` : '',
-    ].filter(Boolean);
-    return parts.join(' · ');
-  }
-
-  private itemTooltip(item: Pick<ItemStack, 'name' | 'category' | 'description' | 'value' | 'itemType' | 'equipmentSlot' | 'stats' | 'effect' | 'spellId'>): {
-    title: string;
-    body: string;
-    meta: string;
-  } {
-    const spell = item.spellId ? SPELL_LIBRARY.find((entry) => entry.id === item.spellId) : undefined;
-    const effect = this.effectText(item);
-    const stats = this.statsText(item);
-    const slot = item.equipmentSlot ? ` · ${this.slotLabel(item.equipmentSlot)}` : '';
-    const metaParts = [`${item.category}${slot}`, `价值 ${item.value}`];
-    if (spell) metaParts.push(`学习：${spell.name}`);
-    return {
-      title: item.name,
-      meta: metaParts.join(' · '),
-      body: [item.description, stats, effect, spell ? `${spell.description} 消耗灵力 ${spell.manaCost}，威力 ${spell.power}。` : ''].filter(Boolean).join('<br>'),
-    };
-  }
-
-  private spellTooltip(spell: (typeof SPELL_LIBRARY)[number]): { title: string; body: string; meta: string } {
-    return {
-      title: spell.name,
-      meta: `法术 · 灵力消耗 ${spell.manaCost} · 威力 ${spell.power} · 位阶需求 ${spell.rankRequired + 1}`,
-      body: spell.description,
-    };
-  }
-
-  private effectText(item: Pick<ItemStack, 'effect'>): string {
-    if (!item.effect) return '';
-    const parts = [
-      item.effect.hp ? `恢复气血 ${item.effect.hp}` : '',
-      item.effect.mana ? `恢复灵力 ${item.effect.mana}` : '',
-      item.effect.exp ? `获得经验 ${item.effect.exp}` : '',
-    ].filter(Boolean);
-    return parts.join(' · ');
-  }
-
-  private tooltipAttrs(tooltip: { title: string; body: string; meta: string }): string {
-    return `data-tooltip-title="${this.escapeAttr(tooltip.title)}" data-tooltip-meta="${this.escapeAttr(tooltip.meta)}" data-tooltip-body="${this.escapeAttr(tooltip.body)}"`;
-  }
-
-  private escapeAttr(value: string): string {
-    return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    this.renderActiveModal();
   }
 }

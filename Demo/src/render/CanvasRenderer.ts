@@ -1,351 +1,306 @@
-import type { Camera } from '../core/Camera';
-import { chunkKey, floorDiv } from '../core/math';
-import { CHUNK_SIZE, TerrainKind, TILE_SIZE } from '../world/constants';
-import type { TileRegistry } from '../world/tiles';
-import type { Chunk, WorldMap } from '../world/WorldMap';
+import type { GameEngine } from '../engine/GameEngine';
+import { TILE_SIZE, type WeatherType } from '../types/game';
+import {
+  drawCompanion,
+  drawEnemy,
+  drawGatherNode,
+  drawLandmark,
+  drawLootDrop,
+  drawNascentAvatar,
+  drawNpc,
+  drawPlayer,
+} from './EntityRenderer';
+import { CHUNK_PX, TerrainChunkCache } from './TerrainChunkCache';
+import {
+  drawFloatingTexts,
+  drawHazards,
+  drawProjectiles,
+  drawTelegraphs,
+  drawTribulationArena,
+  drawVfx,
+} from './VfxManager';
 
-export interface RenderStats {
-  visibleChunks: number;
-  cachedChunks: number;
-  visibleTiles: number;
-}
-
-export interface AtmosphereState {
-  timeOfDay: number;
-  weather: 'clear' | 'rain' | 'fog' | 'wind';
-  weatherIntensity: number;
-  dayNightTint: string;
-  globalAlpha: number;
+interface WeatherParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
 }
 
 export class CanvasRenderer {
-  private readonly chunks = new Map<string, Chunk>();
-  private frame = 0;
-  stats: RenderStats = { visibleChunks: 0, cachedChunks: 0, visibleTiles: 0 };
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private chunkCache = new TerrainChunkCache();
+  private camX = 0;
+  private camY = 0;
+  private camInitialized = false;
+  private width = 1280;
+  private height = 720;
+  private dpr = 1;
+  private particles: WeatherParticle[] = [];
 
-  constructor(
-    private readonly ctx: CanvasRenderingContext2D,
-    private readonly registry: TileRegistry,
-  ) {
-    this.ctx.imageSmoothingEnabled = false;
-  }
-
-  setRegistry(registry: TileRegistry): CanvasRenderer {
-    return new CanvasRenderer(this.ctx, registry);
-  }
-
-  render(map: WorldMap, camera: Camera, atmosphere: AtmosphereState, timeSeconds: number): void {
-    const ctx = this.ctx;
-    const dpr = window.devicePixelRatio || 1;
-    const pixelWidth = Math.floor(camera.viewportWidth * dpr);
-    const pixelHeight = Math.floor(camera.viewportHeight * dpr);
-    if (ctx.canvas.width !== pixelWidth || ctx.canvas.height !== pixelHeight) {
-      ctx.canvas.width = pixelWidth;
-      ctx.canvas.height = pixelHeight;
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, camera.viewportWidth, camera.viewportHeight);
-
-    const visible = camera.visibleWorldRect(TILE_SIZE * 2);
-    const minChunkX = Math.max(0, floorDiv(visible.x, TILE_SIZE * CHUNK_SIZE));
-    const minChunkY = Math.max(0, floorDiv(visible.y, TILE_SIZE * CHUNK_SIZE));
-    const maxChunkX = Math.min(map.chunksX - 1, floorDiv(visible.x + visible.w, TILE_SIZE * CHUNK_SIZE));
-    const maxChunkY = Math.min(map.chunksY - 1, floorDiv(visible.y + visible.h, TILE_SIZE * CHUNK_SIZE));
-
-    let visibleChunks = 0;
-    let visibleTiles = 0;
-    for (let cy = minChunkY; cy <= maxChunkY; cy++) {
-      for (let cx = minChunkX; cx <= maxChunkX; cx++) {
-        const chunk = this.getChunk(map, cx, cy, timeSeconds);
-        chunk.lastTouched = this.frame;
-        visibleChunks++;
-        visibleTiles += chunk.width * chunk.height;
-        const sx = Math.floor((chunk.startX * TILE_SIZE - camera.x) * camera.zoom);
-        const sy = Math.floor((chunk.startY * TILE_SIZE - camera.y) * camera.zoom);
-        const sw = Math.ceil(chunk.width * TILE_SIZE * camera.zoom);
-        const sh = Math.ceil(chunk.height * TILE_SIZE * camera.zoom);
-        ctx.drawImage(chunk.canvas, sx, sy, sw, sh);
-      }
-    }
-
-    this.renderAnimatedOverlays(map, camera, atmosphere, timeSeconds);
-    this.renderDiscoveryMask(map, camera);
-    this.renderAtmosphere(camera, atmosphere, timeSeconds);
-    this.pruneChunks();
-    this.frame++;
-    this.stats = { visibleChunks, cachedChunks: this.chunks.size, visibleTiles };
-  }
-
-  invalidateAll(): void {
-    for (const chunk of this.chunks.values()) chunk.dirty = true;
-  }
-
-  invalidateTile(x: number, y: number): void {
-    const key = chunkKey(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE));
-    const chunk = this.chunks.get(key);
-    if (chunk) chunk.dirty = true;
-  }
-
-  private getChunk(map: WorldMap, cx: number, cy: number, timeSeconds: number): Chunk {
-    const key = chunkKey(cx, cy);
-    let chunk = this.chunks.get(key);
-    if (!chunk) {
-      const startX = cx * CHUNK_SIZE;
-      const startY = cy * CHUNK_SIZE;
-      const width = Math.min(CHUNK_SIZE, map.width - startX);
-      const height = Math.min(CHUNK_SIZE, map.height - startY);
-      const canvas = document.createElement('canvas');
-      canvas.width = width * TILE_SIZE;
-      canvas.height = height * TILE_SIZE;
-      chunk = { cx, cy, startX, startY, width, height, dirty: true, lastTouched: this.frame, canvas };
-      this.chunks.set(key, chunk);
-    }
-    if (chunk.dirty) {
-      this.renderChunk(map, chunk, timeSeconds);
-      chunk.dirty = false;
-    }
-    return chunk;
-  }
-
-  private renderChunk(map: WorldMap, chunk: Chunk, timeSeconds: number): void {
-    const ctx = chunk.canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, chunk.canvas.width, chunk.canvas.height);
-
-    for (let localY = 0; localY < chunk.height; localY++) {
-      for (let localX = 0; localX < chunk.width; localX++) {
-        const x = chunk.startX + localX;
-        const y = chunk.startY + localY;
-        const ids = map.toTileIds(x, y, timeSeconds);
-        this.drawTile(ctx, ids.ground, localX * TILE_SIZE, localY * TILE_SIZE, x, y, timeSeconds);
-      }
-    }
-
-    for (let localY = 0; localY < chunk.height; localY++) {
-      for (let localX = 0; localX < chunk.width; localX++) {
-        const x = chunk.startX + localX;
-        const y = chunk.startY + localY;
-        const ids = map.toTileIds(x, y, timeSeconds);
-        if (ids.object) {
-          const sway = map.get(x, y).terrain === TerrainKind.Forest ? Math.sin(timeSeconds * 1.5 + x * 0.4) * 1 : 0;
-          this.drawTile(ctx, ids.object, localX * TILE_SIZE + sway, localY * TILE_SIZE, x, y, timeSeconds);
-        }
-      }
-    }
-
-    for (let localY = 0; localY < chunk.height; localY++) {
-      for (let localX = 0; localX < chunk.width; localX++) {
-        const x = chunk.startX + localX;
-        const y = chunk.startY + localY;
-        const ids = map.toTileIds(x, y, timeSeconds);
-        if (ids.overlay) {
-          ctx.globalAlpha = 0.55;
-          this.drawTile(ctx, ids.overlay, localX * TILE_SIZE, localY * TILE_SIZE, x, y, timeSeconds);
-          ctx.globalAlpha = 1;
-        }
-      }
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.resize();
+    for (let i = 0; i < 65; i++) {
+      this.particles.push({
+        x: Math.random() * 1400,
+        y: Math.random() * 900,
+        vx: -18 - Math.random() * 25,
+        vy: 35 + Math.random() * 55,
+        size: 1.5 + Math.random() * 2.5,
+        alpha: 0.25 + Math.random() * 0.45,
+      });
     }
   }
 
-  private drawTile(
-    ctx: CanvasRenderingContext2D,
-    tileId: number,
-    dx: number,
-    dy: number,
-    x: number,
-    y: number,
-    timeSeconds: number,
-  ): void {
-    const tile = this.registry.byId.get(tileId);
-    if (!tile) return;
-    const sprite = this.registry.sprites[tile.spriteId];
-    if (!sprite) return;
-    const { width: sourceW, height: sourceH } = this.getImageSize(sprite);
-    const sw = sourceW > 0 ? Math.min(this.registry.tileSize, sourceW) : this.registry.tileSize;
-    const sh = sourceH > 0 ? Math.min(this.registry.tileSize, sourceH) : this.registry.tileSize;
-
-    let sx = 0;
-    let sy = 0;
-    if (tile.animated && typeof sourceW === 'number' && sourceW >= this.registry.tileSize * 2) {
-      const frames = Math.max(1, Math.floor(sourceW / this.registry.tileSize));
-      sx = (Math.floor(timeSeconds * 3 + x * 0.13 + y * 0.11) % frames) * this.registry.tileSize;
-    }
-
-    ctx.drawImage(sprite, sx, sy, sw, sh, Math.round(dx), Math.round(dy), TILE_SIZE, TILE_SIZE);
+  resize(): void {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.width = window.innerWidth;
+    this.height = window.innerHeight;
+    this.canvas.width = Math.round(this.width * this.dpr);
+    this.canvas.height = Math.round(this.height * this.dpr);
+    this.canvas.style.width = `${this.width}px`;
+    this.canvas.style.height = `${this.height}px`;
   }
 
-  private getImageSize(image: CanvasImageSource): { width: number; height: number } {
-    const source = image as unknown as Record<string, unknown>;
-    const naturalWidth = source.naturalWidth;
-    const naturalHeight = source.naturalHeight;
-    const width = source.width;
-    const height = source.height;
-    const displayWidth = source.displayWidth;
-    const displayHeight = source.displayHeight;
+  screenToWorld(sx: number, sy: number): { x: number; y: number } {
     return {
-      width:
-        (typeof naturalWidth === 'number' && naturalWidth > 0 ? naturalWidth : undefined) ??
-        (typeof width === 'number' && width > 0 ? width : undefined) ??
-        (typeof displayWidth === 'number' && displayWidth > 0 ? displayWidth : undefined) ??
-        this.registry.tileSize,
-      height:
-        (typeof naturalHeight === 'number' && naturalHeight > 0 ? naturalHeight : undefined) ??
-        (typeof height === 'number' && height > 0 ? height : undefined) ??
-        (typeof displayHeight === 'number' && displayHeight > 0 ? displayHeight : undefined) ??
-        this.registry.tileSize,
+      x: sx + this.camX - this.width / 2,
+      y: sy + this.camY - this.height / 2,
     };
   }
 
-  private renderAnimatedOverlays(map: WorldMap, camera: Camera, atmosphere: AtmosphereState, timeSeconds: number): void {
+  render(engine: GameEngine, dt: number, nowSec: number): void {
     const ctx = this.ctx;
-    const visible = camera.visibleWorldRect(TILE_SIZE);
-    const minX = Math.max(0, Math.floor(visible.x / TILE_SIZE));
-    const minY = Math.max(0, Math.floor(visible.y / TILE_SIZE));
-    const maxX = Math.min(map.width - 1, Math.ceil((visible.x + visible.w) / TILE_SIZE));
-    const maxY = Math.min(map.height - 1, Math.ceil((visible.y + visible.h) / TILE_SIZE));
-    const visibleRivers = map.rivers.filter((river) => {
-      const margin = 12;
-      const minRiverX = Math.min(...river.points.map((point) => point.x - point.width - margin));
-      const maxRiverX = Math.max(...river.points.map((point) => point.x + point.width + margin));
-      const minRiverY = Math.min(...river.points.map((point) => point.y - point.width - margin));
-      const maxRiverY = Math.max(...river.points.map((point) => point.y + point.width + margin));
-      return minRiverX <= maxX && maxRiverX >= minX && minRiverY <= maxY && maxRiverY >= minY;
-    });
+    const map = engine.getCurrentMap();
+    const player = engine.player;
+
+    if (!this.camInitialized) {
+      this.camX = player.x;
+      this.camY = player.y;
+      this.camInitialized = true;
+    } else {
+      const smooth = Math.min(1, dt * 8.5);
+      this.camX += (player.x - this.camX) * smooth;
+      this.camY += (player.y - this.camY) * smooth;
+    }
+
+    const mapPxW = map.width * TILE_SIZE;
+    const mapPxH = map.height * TILE_SIZE;
+    const halfW = this.width / 2;
+    const halfH = this.height / 2;
+    const clampedCamX = mapPxW > this.width ? Math.max(halfW, Math.min(mapPxW - halfW, this.camX)) : mapPxW / 2;
+    const clampedCamY = mapPxH > this.height ? Math.max(halfH, Math.min(mapPxH - halfH, this.camY)) : mapPxH / 2;
+
+    const shakeX = engine.screenShake > 0.2 ? (Math.random() - 0.5) * engine.screenShake * 1.6 : 0;
+    const shakeY = engine.screenShake > 0.2 ? (Math.random() - 0.5) * engine.screenShake * 1.6 : 0;
 
     ctx.save();
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        const cell = map.get(x, y);
-        if (cell.terrain === TerrainKind.Water) {
-          const screen = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
-          const riverFlow = this.riverFlowAt(visibleRivers, x + 0.5, y + 0.5);
-          ctx.globalAlpha = 0.16 + cell.waterDepth * 0.08;
-          ctx.fillStyle = '#b6e7ef';
-          const wave = Math.sin(timeSeconds * 3 + x * 0.65 + y * 0.31) * 2;
-          ctx.fillRect(screen.x + 4 * camera.zoom, screen.y + (14 + wave) * camera.zoom, 14 * camera.zoom, 1 * camera.zoom);
-          if (riverFlow) {
-            const phase = (timeSeconds * 5.4 + riverFlow.t * 18 + x * 0.09 + y * 0.06) % 1;
-            const px = (6 + phase * 18) * camera.zoom;
-            const py = (16 + Math.sin(timeSeconds * 4 + riverFlow.t * 11) * 2) * camera.zoom;
-            ctx.globalAlpha = 0.22 + cell.waterDepth * 0.18;
-            ctx.strokeStyle = '#d4f3ee';
-            ctx.lineWidth = Math.max(1, camera.zoom);
-            ctx.beginPath();
-            ctx.moveTo(screen.x + px - riverFlow.dx * 7 * camera.zoom, screen.y + py - riverFlow.dy * 7 * camera.zoom);
-            ctx.lineTo(screen.x + px + riverFlow.dx * 7 * camera.zoom, screen.y + py + riverFlow.dy * 7 * camera.zoom);
-            ctx.stroke();
-          }
-        }
-        if ((cell.terrain === TerrainKind.Grass || cell.terrain === TerrainKind.Meadow) && atmosphere.weather === 'wind' && (x * 7 + y * 5) % 9 === 0) {
-          const screen = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
-          ctx.globalAlpha = 0.18 * atmosphere.weatherIntensity;
-          ctx.fillStyle = '#dbe98d';
-          const sway = Math.sin(timeSeconds * 4 + x) * 2;
-          ctx.fillRect(screen.x + (15 + sway) * camera.zoom, screen.y + 19 * camera.zoom, 1 * camera.zoom, 5 * camera.zoom);
-        }
-      }
-    }
-    ctx.restore();
-  }
+    ctx.scale(this.dpr, this.dpr);
+    ctx.fillStyle = '#0f1b1d';
+    ctx.fillRect(0, 0, this.width, this.height);
 
-  private riverFlowAt(rivers: WorldMap['rivers'], x: number, y: number): { dx: number; dy: number; t: number } | null {
-    let best: { distance: number; dx: number; dy: number; t: number } | null = null;
-    for (const river of rivers) {
-      for (let i = 0; i < river.points.length - 1; i++) {
-        const a = river.points[i];
-        const b = river.points[i + 1];
-        const result = this.pointToSegmentDistance(x, y, a.x, a.y, b.x, b.y);
-        const width = Math.max(a.width, b.width) + 0.8;
-        if (result.distance > width) continue;
-        if (!best || result.distance < best.distance) {
-          const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-          best = {
-            distance: result.distance,
-            dx: (b.x - a.x) / len,
-            dy: (b.y - a.y) / len,
-            t: (i + result.t) / Math.max(1, river.points.length - 1),
-          };
-        }
-      }
-    }
-    return best;
-  }
+    const viewLeft = Math.round(clampedCamX - halfW + shakeX);
+    const viewTop = Math.round(clampedCamY - halfH + shakeY);
 
-  private pointToSegmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): { distance: number; t: number } {
-    const abx = bx - ax;
-    const aby = by - ay;
-    const lenSq = abx * abx + aby * aby;
-    const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
-    const nx = ax + abx * t;
-    const ny = ay + aby * t;
-    return { distance: Math.hypot(px - nx, py - ny), t };
-  }
-
-  private renderDiscoveryMask(map: WorldMap, camera: Camera): void {
-    const ctx = this.ctx;
-    const visible = camera.visibleWorldRect(TILE_SIZE);
-    const minX = Math.max(0, Math.floor(visible.x / TILE_SIZE));
-    const minY = Math.max(0, Math.floor(visible.y / TILE_SIZE));
-    const maxX = Math.min(map.width - 1, Math.ceil((visible.x + visible.w) / TILE_SIZE));
-    const maxY = Math.min(map.height - 1, Math.ceil((visible.y + visible.h) / TILE_SIZE));
     ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,0.46)';
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        if (map.get(x, y).discovered) continue;
-        const screen = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
-        ctx.fillRect(screen.x, screen.y, Math.ceil(TILE_SIZE * camera.zoom), Math.ceil(TILE_SIZE * camera.zoom));
+    ctx.translate(-viewLeft, -viewTop);
+
+    // 1. 分块青绿水墨地形绘制（整数视口对齐 + 0.5px 抗缝重叠，杜绝分块接缝）
+    const startCx = Math.max(0, Math.floor(viewLeft / CHUNK_PX));
+    const endCx = Math.min(Math.ceil(mapPxW / CHUNK_PX) - 1, Math.floor((viewLeft + this.width) / CHUNK_PX));
+    const startCy = Math.max(0, Math.floor(viewTop / CHUNK_PX));
+    const endCy = Math.min(Math.ceil(mapPxH / CHUNK_PX) - 1, Math.floor((viewTop + this.height) / CHUNK_PX));
+
+    for (let cy = startCy; cy <= endCy; cy++) {
+      for (let cx = startCx; cx <= endCx; cx++) {
+        const chunkCanvas = this.chunkCache.getChunk(map, cx, cy);
+        ctx.drawImage(chunkCanvas, cx * CHUNK_PX, cy * CHUNK_PX, CHUNK_PX + 0.75, CHUNK_PX + 0.75);
       }
     }
-    ctx.restore();
-  }
 
-  private renderAtmosphere(camera: Camera, atmosphere: AtmosphereState, timeSeconds: number): void {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.globalAlpha = atmosphere.globalAlpha;
-    ctx.fillStyle = atmosphere.dayNightTint;
-    ctx.fillRect(0, 0, camera.viewportWidth, camera.viewportHeight);
-    ctx.restore();
-
-    if (atmosphere.weather === 'fog') {
+    // 2. 自动寻路青金灵气引路虚线
+    if (engine.autoPath.length > 0) {
       ctx.save();
-      ctx.globalAlpha = 0.16 * atmosphere.weatherIntensity;
-      ctx.fillStyle = '#d6ded2';
-      const offset = (timeSeconds * 12) % 120;
-      for (let y = -40; y < camera.viewportHeight + 40; y += 74) {
-        for (let x = -120; x < camera.viewportWidth + 120; x += 160) {
-          ctx.fillRect(x + offset, y + Math.sin(timeSeconds + y) * 8, 96, 8);
-          ctx.fillRect(x + offset + 42, y + 18, 128, 7);
-        }
-      }
+      ctx.strokeStyle = 'rgba(126, 247, 212, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -nowSec * 36;
+      ctx.beginPath();
+      ctx.moveTo(player.x, player.y);
+      for (const pt of engine.autoPath) ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
       ctx.restore();
     }
 
-    if (atmosphere.weather === 'rain') {
+    // 3. 渡劫法阵、持续地面法阵与红/紫预警圈
+    drawTribulationArena(ctx, engine.tribulation.state, nowSec);
+    drawHazards(ctx, engine.combat.hazards, nowSec);
+    drawTelegraphs(ctx, engine.combat.telegraphs);
+
+    // 4. 视口内裁剪绘制地标、采集点与掉落光球
+    const pad = 120;
+    const minX = viewLeft - pad;
+    const maxX = viewLeft + this.width + pad;
+    const minY = viewTop - pad;
+    const maxY = viewTop + this.height + pad;
+
+    for (const lm of map.landmarks) {
+      if (lm.x < minX || lm.x > maxX || lm.y < minY || lm.y > maxY) continue;
+      drawLandmark(ctx, lm, nowSec);
+    }
+
+    for (const gn of map.gatherNodes) {
+      if (gn.cooldown > 0 || gn.x < minX || gn.x > maxX || gn.y < minY || gn.y > maxY) continue;
+      drawGatherNode(ctx, gn, nowSec);
+    }
+
+    for (const drop of engine.lootDrops) {
+      if (drop.mapId !== map.id || drop.x < minX || drop.x > maxX || drop.y < minY || drop.y > maxY) continue;
+      drawLootDrop(ctx, drop, nowSec);
+    }
+
+    // 最近可交互目标脚下脉动玉环
+    const nearestInteract = engine.findNearestInteractable();
+    if (nearestInteract) {
       ctx.save();
-      ctx.globalAlpha = 0.28 * atmosphere.weatherIntensity;
-      ctx.strokeStyle = '#9ab7c6';
-      ctx.lineWidth = 1;
-      const count = Math.floor((camera.viewportWidth * camera.viewportHeight) / 9000);
-      for (let i = 0; i < count; i++) {
-        const x = (i * 97 + timeSeconds * 240) % (camera.viewportWidth + 60);
-        const y = (i * 53 + timeSeconds * 420) % (camera.viewportHeight + 60);
+      ctx.strokeStyle = '#ffe57f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(nearestInteract.x, nearestInteract.y, 26 + Math.sin(nowSec * 6) * 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. 按 Y 坐标纵深排序绘制 NPC、敌人、道友与主角
+    const drawList: Array<{ y: number; draw: () => void }> = [];
+    for (const npc of map.npcs) {
+      if (npc.x < minX || npc.x > maxX || npc.y < minY || npc.y > maxY) continue;
+      drawList.push({
+        y: npc.y,
+        draw: () =>
+          drawNpc(
+            ctx,
+            npc,
+            player.npcAffection[npc.defId] ?? 0,
+            player.activeCompanionId === npc.defId,
+            nowSec
+          ),
+      });
+    }
+    for (const en of engine.enemies) {
+      if (en.dead || en.mapId !== map.id || en.x < minX || en.x > maxX || en.y < minY || en.y > maxY) continue;
+      drawList.push({ y: en.y, draw: () => drawEnemy(ctx, en, nowSec) });
+    }
+    if (engine.companions.companion) {
+      const c = engine.companions.companion;
+      drawList.push({ y: c.y, draw: () => drawCompanion(ctx, c, nowSec) });
+    }
+    drawList.push({ y: player.y, draw: () => drawPlayer(ctx, player, nowSec) });
+
+    drawList.sort((a, b) => a.y - b.y);
+    for (const item of drawList) item.draw();
+
+    drawNascentAvatar(ctx, engine.companions.nascentAvatar, nowSec);
+
+    // 6. 弹道、水墨技能特效、伤害飘字
+    drawProjectiles(ctx, engine.combat.projectiles);
+    drawVfx(ctx, engine.vfxList);
+    drawFloatingTexts(ctx, engine.floatingTexts);
+
+    ctx.restore();
+
+    // 7. 屏幕空间：昼夜光影与天气粒子（水墨意境收尾）
+    this.drawWeatherAndAmbient(
+      ctx,
+      dt,
+      engine.atmosphere.weather,
+      engine.atmosphere.getAmbientOverlay(Boolean(engine.tribulation.state?.active), map.id !== 'overworld')
+    );
+
+    ctx.restore();
+  }
+
+  private drawWeatherAndAmbient(
+    ctx: CanvasRenderingContext2D,
+    dt: number,
+    weather: WeatherType,
+    ambient: { color: string; alpha: number }
+  ): void {
+    if (ambient.alpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = ambient.alpha;
+      ctx.fillStyle = ambient.color;
+      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.restore();
+    }
+
+    // 宣纸四周轻微水墨暗角
+    const vig = ctx.createRadialGradient(
+      this.width / 2,
+      this.height / 2,
+      Math.min(this.width, this.height) * 0.36,
+      this.width / 2,
+      this.height / 2,
+      Math.max(this.width, this.height) * 0.72
+    );
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(8, 16, 18, 0.34)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    // 天气粒子更新与绘制
+    ctx.save();
+    for (const p of this.particles) {
+      const speedMult = weather === 'rain' ? 4.2 : weather === 'snow' ? 0.9 : weather === 'embers' ? -0.9 : 0.45;
+      p.x += p.vx * dt * (weather === 'rain' ? 2.5 : 1);
+      p.y += p.vy * dt * speedMult;
+
+      if (p.y > this.height + 20) {
+        p.y = -16;
+        p.x = Math.random() * this.width;
+      } else if (p.y < -20) {
+        p.y = this.height + 16;
+        p.x = Math.random() * this.width;
+      }
+      if (p.x < -20) p.x = this.width + 20;
+      if (p.x > this.width + 20) p.x = -20;
+
+      ctx.globalAlpha = p.alpha;
+      if (weather === 'rain') {
+        ctx.strokeStyle = 'rgba(182, 224, 245, 0.55)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x - 8, y + 18);
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - 5, p.y + 14);
         ctx.stroke();
+      } else if (weather === 'snow') {
+        ctx.fillStyle = '#edf8ff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (weather === 'embers') {
+        ctx.fillStyle = '#ff9848';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (weather === 'mist') {
+        ctx.fillStyle = 'rgba(186, 242, 224, 0.32)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // 晴日灵气萤点
+        ctx.fillStyle = 'rgba(232, 255, 210, 0.38)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.75, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.restore();
     }
-  }
-
-  private pruneChunks(): void {
-    if (this.chunks.size < 120) return;
-    for (const [key, chunk] of this.chunks) {
-      if (this.frame - chunk.lastTouched > 180) this.chunks.delete(key);
-    }
+    ctx.restore();
   }
 }
