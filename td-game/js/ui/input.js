@@ -3,43 +3,59 @@
     const TD = (root.TD = root.TD || {});
 
     /**
-     * 统一输入处理器：
-     * - 精准支持桌面鼠标、右键取消、悬浮预览、快捷键以及移动端触摸点击
-     * - 屏幕坐标自动映射至 1280x768 逻辑世界坐标
+     * 统一输入处理器（桌面鼠键 + 移动端触屏深度优化）：
+     * - 触屏自动放大点击热区并采用最近目标优选，避免误触邻近平台
+     * - 天降陨石支持触屏「按住拖动红圈（手指上方防遮挡）→ 松手精准轰炸」
+     * - 屏幕坐标基于实际 canvas 矩形精确映射至 1280x768 逻辑世界坐标
      */
     class InputController {
         constructor(canvas, engine, ui) {
             this.canvas = canvas;
             this.engine = engine;
             this.ui = ui;
+            this._touchAimPointerId = null;
 
             this._boundMove = (e) => this._onPointerMove(e);
             this._boundDown = (e) => this._onPointerDown(e);
+            this._boundUp = (e) => this._onPointerUp(e);
+            this._boundCancel = () => this._onPointerCancel();
             this._boundContext = (e) => this._onContextMenu(e);
             this._boundKey = (e) => this._onKeyDown(e);
 
             this.canvas.addEventListener('pointermove', this._boundMove);
             this.canvas.addEventListener('pointerdown', this._boundDown);
+            this.canvas.addEventListener('pointerup', this._boundUp);
+            this.canvas.addEventListener('pointercancel', this._boundCancel);
             this.canvas.addEventListener('contextmenu', this._boundContext);
             root.addEventListener('keydown', this._boundKey);
         }
 
-        toWorldCoords(clientX, clientY) {
+        toWorldCoords(clientX, clientY, touchLiftY = 0) {
             const rect = this.canvas.getBoundingClientRect();
             const scaleX = TD.WORLD_WIDTH / (rect.width || 1);
             const scaleY = TD.WORLD_HEIGHT / (rect.height || 1);
             return {
-                x: (clientX - rect.left) * scaleX,
-                y: (clientY - rect.top) * scaleY
+                x: TD.MathUtil.clamp((clientX - rect.left) * scaleX, 0, TD.WORLD_WIDTH),
+                y: TD.MathUtil.clamp((clientY - rect.top) * scaleY - touchLiftY, 0, TD.WORLD_HEIGHT)
             };
         }
 
         _onPointerMove(e) {
             if (this.engine.state === TD.GameState.MENU) return;
+
+            if (e.pointerType === 'touch') {
+                // 触屏陨石按住拖动瞄准：将准星略上移 40px 避开指尖遮挡
+                if (this._touchAimPointerId === e.pointerId && this.ui.state.aimingSkill === 'meteor') {
+                    const pos = this.toWorldCoords(e.clientX, e.clientY, 40);
+                    this.ui.setMousePos(pos);
+                }
+                return;
+            }
+
             const pos = this.toWorldCoords(e.clientX, e.clientY);
             this.ui.setMousePos(pos);
 
-            // 更新空平台悬浮高亮
+            // 鼠标悬浮空平台高亮
             let hoverPlat = null;
             for (const p of this.engine.platforms) {
                 if (p.obstacle || p.tower) continue;
@@ -61,8 +77,14 @@
         }
 
         _onPointerDown(e) {
-            if (e.button === 2) return; // 右键由 contextmenu 处理
+            if (e.button === 2) return;
             this.ui.unlockAudio();
+
+            const isTouch = e.pointerType === 'touch';
+            if (isTouch) this.ui.setTouchMode(true);
+
+            // 点画布任意处自动收起移动端下波预告气泡
+            this.ui.hideWavePreview();
 
             if (
                 this.engine.state === TD.GameState.MENU ||
@@ -72,44 +94,69 @@
                 return;
             }
 
-            const pos = this.toWorldCoords(e.clientX, e.clientY);
-            this.ui.setMousePos(pos);
-
-            // 1. 若正处于指向性技能瞄准态（如天降陨石），点击直接释放！
+            // 1. 指向性技能（天降陨石）瞄准释放
             if (this.ui.state.aimingSkill) {
+                if (isTouch) {
+                    this._touchAimPointerId = e.pointerId;
+                    try { this.canvas.setPointerCapture(e.pointerId); } catch (_) {}
+                    const pos = this.toWorldCoords(e.clientX, e.clientY, 40);
+                    this.ui.setMousePos(pos);
+                    return;
+                }
+                const pos = this.toWorldCoords(e.clientX, e.clientY);
                 const sid = this.ui.state.aimingSkill;
                 this.ui.cancelSkillAim();
                 this.engine.useSkill(sid, pos.x, pos.y);
                 return;
             }
 
-            // 2. 优先检测点击已有炮塔
+            const pos = this.toWorldCoords(e.clientX, e.clientY);
+            this.ui.setMousePos(pos);
+
+            const slotRadius = isTouch ? 38 : 28;
+            const slotRSq = slotRadius * slotRadius;
+
+            // 2. 优先匹配最近的已有炮塔
+            let bestTower = null;
+            let bestTowerDist = slotRSq;
             for (const tower of this.engine.towers) {
                 if (!tower.alive) continue;
-                if (TD.MathUtil.distSq(pos.x, pos.y, tower.x, tower.y) <= 28 * 28) {
-                    this.ui.selectTower(tower);
-                    return;
+                const dSq = TD.MathUtil.distSq(pos.x, pos.y, tower.x, tower.y);
+                if (dSq <= bestTowerDist) {
+                    bestTowerDist = dSq;
+                    bestTower = tower;
                 }
             }
+            if (bestTower) {
+                this.ui.selectTower(bestTower);
+                return;
+            }
 
-            // 3. 检测点击空地可建造平台
+            // 3. 匹配最近的空地可建造平台
+            let bestPlat = null;
+            let bestPlatDist = slotRSq;
             for (const plat of this.engine.platforms) {
                 if (plat.tower || plat.obstacle) continue;
-                if (TD.MathUtil.distSq(pos.x, pos.y, plat.x, plat.y) <= 28 * 28) {
-                    this.ui.selectPlatform(plat);
-                    return;
+                const dSq = TD.MathUtil.distSq(pos.x, pos.y, plat.x, plat.y);
+                if (dSq <= bestPlatDist) {
+                    bestPlatDist = dSq;
+                    bestPlat = plat;
                 }
             }
+            if (bestPlat) {
+                this.ui.selectPlatform(bestPlat);
+                return;
+            }
 
-            // 4. 检测点击怪物 -> 切换全军集火！
+            // 4. 匹配最近的怪物 -> 全军集火
             let hitEnemy = null;
-            let bestDist = Infinity;
+            let bestEnemyDist = Infinity;
             for (const en of this.engine.enemies) {
                 if (!en.alive) continue;
-                const hitR = Math.max(22, en.radius + 10);
+                const hitR = Math.max(isTouch ? 30 : 22, en.radius + (isTouch ? 18 : 10));
                 const dSq = TD.MathUtil.distSq(pos.x, pos.y, en.x, en.y);
-                if (dSq <= hitR * hitR && dSq < bestDist) {
-                    bestDist = dSq;
+                if (dSq <= hitR * hitR && dSq < bestEnemyDist) {
+                    bestEnemyDist = dSq;
                     hitEnemy = en;
                 }
             }
@@ -119,24 +166,49 @@
                 return;
             }
 
-            // 5. 检测点击障碍物 -> 切换全军集火开荒！
+            // 5. 匹配最近的障碍物 -> 全军集火开荒
+            let bestObs = null;
+            let bestObsDist = Infinity;
             for (const obs of this.engine.obstacles) {
                 if (!obs.alive) continue;
-                const hitR = obs.radius + 10;
-                if (TD.MathUtil.distSq(pos.x, pos.y, obs.x, obs.y) <= hitR * hitR) {
-                    this.ui.clearSelection();
-                    this.engine.setFocusTarget('obstacle', obs);
-                    return;
+                const hitR = obs.radius + (isTouch ? 18 : 10);
+                const dSq = TD.MathUtil.distSq(pos.x, pos.y, obs.x, obs.y);
+                if (dSq <= hitR * hitR && dSq < bestObsDist) {
+                    bestObsDist = dSq;
+                    bestObs = obs;
                 }
             }
+            if (bestObs) {
+                this.ui.clearSelection();
+                this.engine.setFocusTarget('obstacle', bestObs);
+                return;
+            }
 
-            // 6. 点击空旷地面 -> 取消弹窗选择
+            // 6. 点击空地 -> 取消当前面板
             this.ui.clearSelection();
+        }
+
+        _onPointerUp(e) {
+            if (this._touchAimPointerId !== null && e.pointerId === this._touchAimPointerId) {
+                this._touchAimPointerId = null;
+                if (this.ui.state.aimingSkill) {
+                    const pos = this.toWorldCoords(e.clientX, e.clientY, 40);
+                    const sid = this.ui.state.aimingSkill;
+                    this.ui.cancelSkillAim();
+                    this.engine.useSkill(sid, pos.x, pos.y);
+                }
+            }
+        }
+
+        _onPointerCancel() {
+            if (this._touchAimPointerId !== null) {
+                this._touchAimPointerId = null;
+                this.ui.cancelSkillAim();
+            }
         }
 
         _onKeyDown(e) {
             if (this.engine.state === TD.GameState.MENU) return;
-            // 图鉴弹窗打开时仅响应 Esc 关闭
             if (this.ui.isBestiaryOpen()) {
                 if (e.key === 'Escape') this.ui.closeBestiary();
                 return;
@@ -159,22 +231,12 @@
                 return;
             }
 
-            if (key === 'p') {
-                this.engine.togglePause();
-                return;
-            }
-
-            if (key === 'm') {
-                this.ui.toggleMute();
-                return;
-            }
-
-            // 技能快捷键 1 / 2 / 3
+            if (key === 'p') { this.engine.togglePause(); return; }
+            if (key === 'm') { this.ui.toggleMute(); return; }
             if (key === '1') { this.ui.triggerSkillButton('meteor'); return; }
             if (key === '2') { this.ui.triggerSkillButton('blizzard'); return; }
             if (key === '3') { this.ui.triggerSkillButton('overclock'); return; }
 
-            // 选中空平台时 Q/W/E/R/T/Y 秒建炮塔
             if (this.ui.state.selectedPlatform && !this.ui.state.selectedPlatform.tower) {
                 for (const tid of TD.TOWER_ORDER) {
                     if (TD.TOWERS[tid].hotkey.toLowerCase() === key) {
@@ -184,7 +246,6 @@
                 }
             }
 
-            // 选中已有炮塔时 U 升级 / S 出售 / F 切换索敌
             if (this.ui.state.selectedTower && this.ui.state.selectedTower.alive) {
                 const tower = this.ui.state.selectedTower;
                 if (key === 'u' && tower.canUpgradeLinear()) {

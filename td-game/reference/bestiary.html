@@ -33,14 +33,21 @@ h2.section-title { font-size: 22px; color: #fde047; margin: 28px 0 14px; }
 }
 .card-title { font-size: 20px; font-weight: 800; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
 .desc { color: #cbd5e1; font-size: 13px; margin-bottom: 12px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { background: rgba(255, 255, 255, 0.08); padding: 8px 10px; text-align: left; color: #e2e8f0; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; }
+.table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+th { background: rgba(255, 255, 255, 0.08); padding: 8px 10px; text-align: left; color: #e2e8f0; white-space: nowrap; }
 td { padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
 .branches { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
 .branch-box { background: rgba(255, 255, 255, 0.04); border-radius: 10px; padding: 10px 12px; border-left: 3px solid #fde047; font-size: 12px; }
-.nav-links { text-align: center; margin-top: 28px; display: flex; justify-content: center; gap: 12px; }
+.nav-links { text-align: center; margin-top: 28px; display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
 .btn { display: inline-block; padding: 10px 22px; border-radius: 10px; background: rgba(56, 189, 248, 0.2); border: 1px solid rgba(56, 189, 248, 0.5); color: #fff; text-decoration: none; font-weight: 700; }
 .btn:hover { background: rgba(56, 189, 248, 0.35); }
+@media (max-width: 680px) {
+    body { padding: 18px 12px 44px; }
+    h1 { font-size: 24px; }
+    .card { padding: 14px 14px; }
+    .branches { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
@@ -75,7 +82,7 @@ td { padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
             <div class="card" style="border-left: 4px solid ${t.color}">
                 <div class="card-title"><span style="color:${t.color}">${t.name}（${t.role}）</span><span style="color:#fde047;font-size:15px">造价 🪙 ${t.cost}</span></div>
                 <div class="desc">${t.summary} — <i>${t.synergyHint}</i></div>
-                <table><tr><th>等级</th><th>基础威力</th><th>攻速</th><th>射程</th><th>升下一级费用</th></tr>${rows}</table>
+                <div class="table-wrap"><table><tr><th>等级</th><th>基础威力</th><th>攻速</th><th>射程</th><th>升下一级费用</th></tr>${rows}</table></div>
                 <div class="branches">
                     <div class="branch-box" style="border-color:${bA.color}"><b style="color:${bA.color}">★ Lv4 分支A · ${bA.name}（🪙${bA.cost}）</b><br>${bA.shortDesc}</div>
                     <div class="branch-box" style="border-color:${bB.color}"><b style="color:${bB.color}">★ Lv4 分支B · ${bB.name}（🪙${bB.cost}）</b><br>${bB.shortDesc}</div>
@@ -88,7 +95,7 @@ td { padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
         const e = TD.ENEMIES[eid];
         return `<tr><td style="color:${e.color};font-weight:800">${e.name}</td><td>${e.role}</td><td>${e.maxHP}</td><td>${e.shield || '—'}</td><td>${e.armor}</td><td>${e.speed}</td><td>🪙 ${e.gold}</td><td>-${e.leakDamage}❤</td><td>${e.summary}</td></tr>`;
     }).join('');
-    document.getElementById('monster-section').innerHTML = `<table><tr><th>名称</th><th>定位</th><th>生命</th><th>护盾</th><th>护甲</th><th>移速</th><th>赏金</th><th>漏怪</th><th>机制说明</th></tr>${mRows}</table>`;
+    document.getElementById('monster-section').innerHTML = `<div class="table-wrap"><table><tr><th>名称</th><th>定位</th><th>生命</th><th>护盾</th><th>护甲</th><th>移速</th><th>赏金</th><th>漏怪</th><th>机制说明</th></tr>${mRows}</table></div>`;
 })();
 </script>
 </body>

@@ -23,6 +23,7 @@
 html, body {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     overflow: hidden;
     background: radial-gradient(circle at 50% 35%, #162436 0%, #070d16 100%);
     color: var(--text-main);
@@ -30,12 +31,13 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
+    -webkit-tap-highlight-color: transparent;
 }
 
 #stage-wrap {
     position: relative;
-    width: min(100vw, calc(100vh * 1280 / 768));
-    height: min(100vh, calc(100vw * 768 / 1280));
+    width: min(100vw, calc(100dvh * 1280 / 768));
+    height: min(100dvh, calc(100vw * 768 / 1280));
     aspect-ratio: 1280 / 768;
     border-radius: 14px;
     overflow: hidden;
@@ -43,11 +45,55 @@ html, body {
     background: #10201a;
 }
 
+#canvas-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+
 #game-canvas {
     display: block;
     width: 100%;
     height: 100%;
     touch-action: none;
+}
+
+/* 竖屏提示条：默认隐藏，仅小屏竖屏展示 */
+#portrait-tip {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #e0f2fe;
+    background: rgba(14, 116, 144, 0.34);
+    border-top: 1px solid rgba(56, 189, 248, 0.25);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+    flex-shrink: 0;
+}
+
+#portrait-tip.dismissed {
+    display: none !important;
+}
+
+#portrait-tip button {
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(15, 23, 42, 0.65);
+    color: #fff;
+    border-radius: 8px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+/* 触屏设备上隐藏所有键盘快捷键标签，界面如原生手游般干净 */
+body.is-touch .kbd-hint,
+body.is-touch .bi-key,
+body.is-touch .skill-hotkey {
+    display: none !important;
 }
 
 /* ── 顶部 HUD ── */
@@ -157,6 +203,9 @@ html, body {
     width: 40px;
     padding: 0;
     font-size: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 
 .hud-btn.active {
@@ -166,6 +215,21 @@ html, body {
 
 .wave-btn-wrap {
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#btn-wave-preview {
+    display: none;
+    background: rgba(15, 23, 42, 0.88);
+    border-color: rgba(250, 204, 21, 0.35);
+}
+
+body.is-touch #btn-wave-preview {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 
 #btn-next-wave {
@@ -445,6 +509,23 @@ html, body {
     transform: translateY(-2px);
     border-color: var(--t-col);
     background: rgba(51, 65, 85, 0.9);
+}
+
+.build-item.armed {
+    border-color: #fde047;
+    background: color-mix(in srgb, var(--t-col) 30%, #1e293b);
+    box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.65);
+    transform: translateY(-2px);
+}
+
+.build-item.armed .bi-cost {
+    color: #ffffff;
+}
+
+.tp-branch-btn.armed,
+.tp-upgrade-btn.armed {
+    box-shadow: 0 0 0 2px #fde047;
+    border-color: #fde047;
 }
 
 .build-item.disabled {
@@ -758,6 +839,9 @@ html, body {
 
 .menu-card {
     width: min(880px, 92%);
+    max-height: 92%;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
     padding: 30px 34px 26px;
     border-radius: 24px;
     background: linear-gradient(160deg, rgba(15, 25, 42, 0.95), rgba(11, 18, 30, 0.96));
@@ -938,6 +1022,9 @@ html, body {
 /* 暂停 & 结算卡片 */
 .modal-card {
     width: min(460px, 90%);
+    max-height: 92%;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
     padding: 28px 30px;
     border-radius: 22px;
     background: rgba(15, 23, 42, 0.96);
@@ -1137,10 +1224,357 @@ html, body {
     border-radius: 8px;
 }
 
-@media (max-width: 860px) {
-    #map-grid { grid-template-columns: 1fr; }
-    #bestiary-body { grid-template-columns: 1fr; }
-    #build-panel { width: 320px; }
-    .build-grid { grid-template-columns: repeat(3, 1fr); }
-    .hud-wave-sub { display: none; }
+/* ══════════════════════════════════════════════════════════════
+   移动端深度响应式适配：
+   1. 手机横屏（矮屏 <= 560px）：满屏沉浸 + 精巧HUD/技能栏 + 防裁剪滚动弹窗
+   2. 手机竖屏（portrait & <= 768px）：分体零遮挡布局（上HUD / 中满宽画布 / 下技能与面板区）
+   ══════════════════════════════════════════════════════════════ */
+
+@media (max-width: 960px), (max-height: 560px) {
+    #stage-wrap {
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    #hud-top {
+        top: max(6px, env(safe-area-inset-top));
+        left: max(8px, env(safe-area-inset-left));
+        right: max(8px, env(safe-area-inset-right));
+        gap: 6px;
+    }
+
+    .hud-group {
+        gap: 5px;
+    }
+
+    .hud-pill {
+        height: 32px;
+        padding: 0 10px;
+        font-size: 12px;
+        gap: 4px;
+    }
+
+    .hud-pill .icon {
+        font-size: 13px;
+    }
+
+    .hud-wave-sub {
+        display: none;
+    }
+
+    .hud-btn {
+        height: 32px;
+        padding: 0 9px;
+        font-size: 12px;
+        border-radius: 9px;
+    }
+
+    .hud-btn.icon-only {
+        width: 32px;
+        font-size: 14px;
+    }
+
+    #btn-next-wave {
+        min-width: 108px;
+    }
+
+    #hud-bottom {
+        bottom: max(6px, env(safe-area-inset-bottom));
+        gap: 3px;
+    }
+
+    /* 手机横屏下常态隐藏冗长提示条，瞄准陨石时自动亮起引导 */
+    body.is-touch #tactical-hint:not(.aiming) {
+        display: none;
+    }
+
+    #skill-bar {
+        padding: 4px 6px;
+        gap: 6px;
+        border-radius: 12px;
+    }
+
+    .skill-btn {
+        width: 72px;
+        height: 40px;
+        border-radius: 9px;
+    }
+
+    .skill-icon {
+        font-size: 16px;
+    }
+
+    .skill-name {
+        font-size: 10px;
+    }
+
+    /* 手机横屏下的主菜单 & 弹窗紧凑且可滚动，绝不裁切按钮 */
+    .menu-card {
+        padding: 14px 18px;
+        border-radius: 16px;
+        width: min(760px, 95%);
+    }
+
+    .menu-kicker {
+        font-size: 10px;
+        padding: 2px 9px;
+        margin-bottom: 6px;
+    }
+
+    .menu-title {
+        font-size: 24px;
+        margin-bottom: 3px;
+    }
+
+    .menu-sub {
+        font-size: 11px;
+        margin-bottom: 12px;
+    }
+
+    #map-grid {
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .map-card {
+        padding: 10px 11px;
+        border-radius: 12px;
+    }
+
+    .map-card-top {
+        margin-bottom: 5px;
+    }
+
+    .map-card-name {
+        font-size: 15px;
+    }
+
+    .map-card-sub {
+        font-size: 11px;
+        margin-bottom: 8px;
+    }
+
+    .map-card-foot {
+        padding-top: 6px;
+    }
+
+    .cta-btn {
+        padding: 9px 15px;
+        font-size: 13px;
+        border-radius: 11px;
+    }
+
+    .modal-card {
+        padding: 18px 20px;
+    }
+
+    .modal-card h2 {
+        font-size: 20px;
+    }
+
+    #bestiary-body {
+        grid-template-columns: 1fr;
+        padding: 12px 14px;
+    }
+
+    #build-panel {
+        width: min(370px, 94vw);
+        padding: 8px 10px;
+        gap: 6px;
+    }
+
+    #tower-panel {
+        width: min(296px, 92vw);
+        padding: 8px 10px;
+        gap: 6px;
+    }
+
+    .build-item {
+        padding: 6px 3px 5px;
+    }
+
+    .bi-name {
+        font-size: 10px;
+    }
+
+    #wave-banner {
+        top: 46px;
+        padding: 6px 18px;
+    }
+
+    .wb-title {
+        font-size: 15px;
+    }
+
+    .wb-sub {
+        font-size: 11px;
+    }
+}
+
+/* ── 手机竖屏专属「分体零遮挡」布局 ── */
+@media (orientation: portrait) and (max-width: 768px) {
+    body {
+        align-items: stretch;
+        justify-content: stretch;
+    }
+
+    #stage-wrap {
+        width: 100vw;
+        height: 100dvh;
+        aspect-ratio: auto;
+        border-radius: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        background: linear-gradient(180deg, #0b1424 0%, #101f1b 45%, #09111d 100%);
+        padding-top: env(safe-area-inset-top);
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    /* 竖屏 HUD 独立位于战场画布上方，完全不遮挡地图！ */
+    #hud-top {
+        position: static;
+        flex-wrap: wrap;
+        padding: 8px 10px 6px;
+        background: rgba(9, 15, 28, 0.92);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+        flex-shrink: 0;
+        pointer-events: auto;
+    }
+
+    #hud-top .hud-group {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    #hud-top .hud-controls {
+        margin-top: 2px;
+    }
+
+    #btn-next-wave {
+        flex: 1;
+        min-width: 120px;
+    }
+
+    /* 竖屏横屏建议条 */
+    body.in-game #portrait-tip {
+        display: flex;
+    }
+
+    /* 中央满宽 100% 完整画布，一像素都不被 HUD 遮挡 */
+    #canvas-stage {
+        width: 100vw;
+        height: auto;
+        aspect-ratio: 1280 / 768;
+        flex-shrink: 0;
+        margin: 18px 0 auto;
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+    }
+
+    /* 底部技能栏独立停靠屏幕最下方 */
+    #hud-bottom {
+        position: static;
+        transform: none;
+        width: 100%;
+        padding: 8px 10px 10px;
+        background: rgba(9, 15, 28, 0.94);
+        border-top: 1px solid rgba(148, 163, 184, 0.2);
+        flex-shrink: 0;
+        pointer-events: auto;
+    }
+
+    body.is-touch #tactical-hint {
+        display: block;
+        white-space: normal;
+        text-align: center;
+        font-size: 11px;
+    }
+
+    #skill-bar {
+        width: 100%;
+        justify-content: center;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        padding: 0;
+        gap: 10px;
+    }
+
+    .skill-btn {
+        flex: 1;
+        max-width: 118px;
+        height: 52px;
+    }
+
+    .skill-icon {
+        font-size: 19px;
+    }
+
+    .skill-name {
+        font-size: 11px;
+    }
+
+    /* 竖屏下的建塔/升级面板固定停靠在底部操作区，大按钮超好点、完全不挡战场与射程圈！ */
+    .context-popover {
+        left: 8px !important;
+        right: 8px !important;
+        top: auto !important;
+        bottom: calc(8px + env(safe-area-inset-bottom)) !important;
+        width: auto !important;
+        max-width: none !important;
+        border-radius: 16px;
+        padding: 12px;
+        z-index: 42;
+    }
+
+    .build-grid {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 7px;
+    }
+
+    .build-item {
+        padding: 9px 4px 7px;
+    }
+
+    .bi-name {
+        font-size: 12px;
+    }
+
+    .bi-cost {
+        font-size: 12px;
+    }
+
+    #map-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .menu-card {
+        width: 94%;
+        max-height: 92dvh;
+        padding: 20px 16px;
+    }
+
+    .menu-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+
+    .cta-btn {
+        padding: 11px 10px;
+        font-size: 13px;
+    }
+
+    #wave-preview-tip {
+        right: auto;
+        left: 0;
+        min-width: min(300px, 86vw);
+    }
+
+    #toast-bar {
+        bottom: auto;
+        top: 108px;
+        max-width: 90vw;
+        text-align: center;
+    }
 }

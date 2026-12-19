@@ -2,14 +2,15 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#09111a">
 <title>圣萝卜守卫战 · 奇幻塔防重构版</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <div id="stage-wrap">
-    <canvas id="game-canvas" width="1280" height="768"></canvas>
-
     <!-- 顶部战场 HUD -->
     <header id="hud-top">
         <div class="hud-group">
@@ -27,18 +28,31 @@
             </div>
         </div>
 
-        <div class="hud-group">
+        <div class="hud-group hud-controls">
             <div class="wave-btn-wrap">
-                <button type="button" class="hud-btn" id="btn-next-wave">▶ 开始战斗 [Space]</button>
+                <button type="button" class="hud-btn" id="btn-next-wave">▶ 开始战斗 <span class="kbd-hint">[Space]</span></button>
+                <button type="button" class="hud-btn icon-only" id="btn-wave-preview" title="查看下波怪物预告">👁️</button>
                 <div id="wave-preview-tip"></div>
             </div>
             <button type="button" class="hud-btn" id="btn-speed" title="切换战斗倍速">1x</button>
             <button type="button" class="hud-btn icon-only" id="btn-mute" title="音效开关 (M)">🔊</button>
             <button type="button" class="hud-btn icon-only" id="btn-pause" title="暂停战斗 (P)">⏸</button>
+            <button type="button" class="hud-btn icon-only" id="btn-fullscreen" title="全屏 / 沉浸模式" style="display:none"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
             <button type="button" class="hud-btn icon-only" id="btn-hud-bestiary" title="战术图鉴">📖</button>
             <button type="button" class="hud-btn icon-only" id="btn-hud-home" title="返回选关菜单">🏠</button>
         </div>
     </header>
+
+    <!-- 竖屏轻量横屏建议条（可一键关闭，绝不强制阻断游玩） -->
+    <div id="portrait-tip">
+        <span>📱 旋转手机横屏可获得更大战场视野</span>
+        <button type="button" id="btn-portrait-fs">全屏</button>
+        <button type="button" id="btn-portrait-dismiss" aria-label="关闭提示">✕</button>
+    </div>
+
+    <div id="canvas-stage">
+        <canvas id="game-canvas" width="1280" height="768"></canvas>
+    </div>
 
     <!-- 底部指挥官技能栏 -->
     <footer id="hud-bottom">

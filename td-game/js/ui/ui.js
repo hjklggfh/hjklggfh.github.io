@@ -3,11 +3,11 @@
     const TD = (root.TD = root.TD || {});
 
     /**
-     * 完整 UI 控制器：
+     * 完整 UI 控制器（含手机触屏深度体验优化）：
      * - 选关主页（3张地图卡片、星级、无尽纪录、战役/无尽双模式入口）
-     * - 战场 HUD（萝卜血量、金币、波次、抢波赏金按钮、下波预告气泡、倍速/暂停/静音）
-     * - 智能防溢出悬浮建造面板 & 升级/Lv4觉醒分支/维修/出售面板
-     * - 底部三大指挥官技能冷却槽 & 顶部实时战术提示 / 波次横幅 / 战绩结算页 / 游戏内全图鉴
+     * - 战场 HUD（萝卜血量、金币、波次、抢波赏金、可点下波预告、全屏按钮、倍速/暂停/静音）
+     * - 触屏专属：造塔 & Lv4 分支觉醒「首点预览射程 → 二次点击确认」防误触；竖屏底部零遮挡操作区
+     * - 底部三大指挥官技能冷却槽 & 动态提示 / 波次横幅 / 战绩结算页 / 游戏内全图鉴
      */
     class UIController {
         constructor(engine, renderer, sound) {
@@ -15,12 +15,20 @@
             this.renderer = renderer;
             this.sound = sound;
 
+            this.isTouch = Boolean(
+                (root.matchMedia && root.matchMedia('(pointer: coarse)').matches) ||
+                ('ontouchstart' in root) ||
+                (navigator && navigator.maxTouchPoints > 0)
+            );
+
             this.state = {
                 selectedMapId: 'meadow',
                 selectedPlatform: null,
                 selectedTower: null,
                 hoverPlatform: null,
                 previewTowerId: null,
+                armedTowerId: null,
+                armedBranchKey: null,
                 previewUpgradeRange: 0,
                 aimingSkill: null,
                 mousePos: null
@@ -29,12 +37,15 @@
             this._bannerTimer = null;
             this._toastTimer = null;
             this._lastWaveBtnText = '';
+            this._wavePreviewPinned = false;
 
             this._cacheDom();
+            this._applyTouchClass();
             this._bindStaticEvents();
             this._bindEngineEvents();
             this.renderMenuMaps();
             this.syncMuteIcon();
+            this._updateDefaultHint();
         }
 
         _cacheDom() {
@@ -56,12 +67,18 @@
                 hudWaveName: $('hud-wave-name'),
 
                 btnNextWave: $('btn-next-wave'),
+                btnWavePreview: $('btn-wave-preview'),
                 wavePreviewTip: $('wave-preview-tip'),
                 btnSpeed: $('btn-speed'),
                 btnMute: $('btn-mute'),
                 btnPause: $('btn-pause'),
+                btnFullscreen: $('btn-fullscreen'),
                 btnBestiaryHud: $('btn-hud-bestiary'),
                 btnHomeHud: $('btn-hud-home'),
+
+                portraitTip: $('portrait-tip'),
+                btnPortraitFs: $('btn-portrait-fs'),
+                btnPortraitDismiss: $('btn-portrait-dismiss'),
 
                 skillBar: $('skill-bar'),
                 tacticalHint: $('tactical-hint'),
@@ -96,6 +113,33 @@
             };
         }
 
+        _applyTouchClass() {
+            document.body.classList.toggle('is-touch', this.isTouch);
+            // 仅在浏览器支持 Fullscreen API 时展示全屏按钮
+            const canFS = Boolean(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+            if (this.dom.btnFullscreen) {
+                this.dom.btnFullscreen.style.display = canFS && this.isTouch ? 'inline-flex' : 'none';
+            }
+            if (this.dom.btnPortraitFs && !canFS) {
+                this.dom.btnPortraitFs.style.display = 'none';
+            }
+        }
+
+        setTouchMode(flag) {
+            if (this.isTouch === !!flag) return;
+            this.isTouch = !!flag;
+            this._applyTouchClass();
+            this._updateDefaultHint();
+            this._lastWaveBtnText = '';
+        }
+
+        _updateDefaultHint() {
+            if (!this.dom.tacticalHint || this.state.aimingSkill) return;
+            this.dom.tacticalHint.textContent = this.isTouch
+                ? '💡 点怪物/宝箱全军集火 · 点空位预览再点建塔 · 点 👁️ 查看下波阵容'
+                : '💡 点击怪物或宝箱可全军集火 · Space 提前抢波拿赏金 · 1/2/3 释放战术技能';
+        }
+
         unlockAudio() {
             if (this.sound) this.sound.unlock();
         }
@@ -110,6 +154,24 @@
             if (!this.dom.btnMute || !this.sound) return;
             this.dom.btnMute.textContent = this.sound.muted ? '🔇' : '🔊';
             this.dom.btnMute.title = this.sound.muted ? '开启音效 (M)' : '静音 (M)';
+        }
+
+        toggleFullscreen() {
+            const doc = document;
+            const el = doc.documentElement;
+            if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+                const req = el.requestFullscreen || el.webkitRequestFullscreen;
+                if (req) {
+                    Promise.resolve(req.call(el)).then(() => {
+                        if (screen.orientation && screen.orientation.lock) {
+                            screen.orientation.lock('landscape').catch(() => {});
+                        }
+                    }).catch(() => {});
+                }
+            } else {
+                const exit = doc.exitFullscreen || doc.webkitExitFullscreen;
+                if (exit) Promise.resolve(exit.call(doc)).catch(() => {});
+            }
         }
 
         _bindStaticEvents() {
@@ -131,10 +193,24 @@
             // HUD 控件
             d.btnNextWave.addEventListener('click', () => {
                 this.unlockAudio();
+                this.hideWavePreview();
                 this.engine.callNextWave();
             });
-            d.btnNextWave.addEventListener('mouseenter', () => this._showWavePreview(true));
-            d.btnNextWave.addEventListener('mouseleave', () => this._showWavePreview(false));
+            d.btnNextWave.addEventListener('mouseenter', () => {
+                if (!this.isTouch) this._showWavePreview(true);
+            });
+            d.btnNextWave.addEventListener('mouseleave', () => {
+                if (!this.isTouch && !this._wavePreviewPinned) this._showWavePreview(false);
+            });
+
+            if (d.btnWavePreview) {
+                d.btnWavePreview.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    this.unlockAudio();
+                    this._wavePreviewPinned = !this._wavePreviewPinned;
+                    this._showWavePreview(this._wavePreviewPinned);
+                });
+            }
 
             d.btnSpeed.addEventListener('click', () => {
                 this.unlockAudio();
@@ -145,6 +221,17 @@
                 this.unlockAudio();
                 this.engine.togglePause();
             });
+            if (d.btnFullscreen) {
+                d.btnFullscreen.addEventListener('click', () => this.toggleFullscreen());
+            }
+            if (d.btnPortraitFs) {
+                d.btnPortraitFs.addEventListener('click', () => this.toggleFullscreen());
+            }
+            if (d.btnPortraitDismiss) {
+                d.btnPortraitDismiss.addEventListener('click', () => {
+                    d.portraitTip.classList.add('dismissed');
+                });
+            }
             d.btnBestiaryHud.addEventListener('click', () => {
                 this.unlockAudio();
                 if (!this.engine.paused && this.engine.state === TD.GameState.WAVE_ACTIVE) {
@@ -173,7 +260,15 @@
             d.tabEnemies.addEventListener('click', () => this.renderBestiaryTab('enemies'));
             d.tabSynergy.addEventListener('click', () => this.renderBestiaryTab('synergy'));
 
-            // 构建底部技能按钮 DOM
+            // 旋转屏幕或缩放窗口时自动重算已打开悬浮面板的位置
+            root.addEventListener('resize', () => {
+                if (this.state.selectedTower && this.state.selectedTower.alive) {
+                    this._positionPopover(this.dom.towerPanel, this.state.selectedTower.x, this.state.selectedTower.y);
+                } else if (this.state.selectedPlatform && !this.state.selectedPlatform.tower) {
+                    this._positionPopover(this.dom.buildPanel, this.state.selectedPlatform.x, this.state.selectedPlatform.y);
+                }
+            });
+
             this._buildSkillBar();
         }
 
@@ -183,7 +278,9 @@
             ev.on('sessionStarted', () => {
                 this.clearSelection();
                 this.cancelSkillAim();
+                this.hideWavePreview();
                 this.syncHudImmediate();
+                document.body.classList.add('in-game');
                 this.dom.pauseOverlay.classList.remove('show');
                 this.dom.resultOverlay.classList.remove('show');
                 this.dom.menuOverlay.classList.remove('show');
@@ -234,7 +331,7 @@
                 if (!e.focusTarget) return;
                 const ent = e.focusTarget.entity;
                 if (e.focusTarget.kind === 'obstacle') {
-                    this.showToast(`🎯 全军集火：${ent.name}（击破赏金 +${ent.reward}g 并解锁高台）`);
+                    this.showToast(`🎯 全军集火：${ent.name}（赏金 +${ent.reward}g 并解锁高台）`);
                 } else {
                     this.showToast(`🎯 全军集火：${ent.name}（${ent.def.role}）`);
                 }
@@ -248,6 +345,7 @@
             ev.on('gameEnded', (e) => {
                 this.clearSelection();
                 this.cancelSkillAim();
+                this.hideWavePreview();
                 this._showResultModal(e);
             });
         }
@@ -260,15 +358,18 @@
             this.dom.btnSpeed.textContent = '1x';
             this.dom.btnSpeed.classList.remove('active');
             this.dom.btnPause.textContent = '⏸';
+            this._lastWaveBtnText = '';
         }
 
         returnToMenu() {
             this.clearSelection();
             this.cancelSkillAim();
+            this.hideWavePreview();
             clearTimeout(this._bannerTimer);
             clearTimeout(this._toastTimer);
             this.dom.waveBanner.classList.remove('show', 'boss');
             this.dom.toastBar.classList.remove('show');
+            document.body.classList.remove('in-game');
             this.engine.state = TD.GameState.MENU;
             this.engine.paused = false;
             this.dom.hudTop.classList.remove('show');
@@ -371,7 +472,9 @@
             if (sk.needsTarget) {
                 this.state.aimingSkill = skillId;
                 this.dom.canvas.style.cursor = 'crosshair';
-                this.dom.tacticalHint.textContent = `☄️ 请点击战场任意位置释放「${sk.name}」（右键或 Esc 取消）`;
+                this.dom.tacticalHint.textContent = this.isTouch
+                    ? `☄️ 手指按住战场拖动瞄准「${sk.name}」，松手轰炸！（再点技能取消）`
+                    : `☄️ 请点击战场任意位置释放「${sk.name}」（右键或 Esc 取消）`;
                 this.dom.tacticalHint.classList.add('aiming');
             } else {
                 this.engine.useSkill(skillId);
@@ -382,8 +485,8 @@
             if (!this.state.aimingSkill) return;
             this.state.aimingSkill = null;
             this.dom.canvas.style.cursor = '';
-            this.dom.tacticalHint.textContent = '💡 点击怪物或宝箱可全军集火 · Space 提前抢波拿赏金 · 1/2/3 释放战术技能';
             this.dom.tacticalHint.classList.remove('aiming');
+            this._updateDefaultHint();
         }
 
         // ── 每帧动态刷新（波次倒计时 & 技能冷却进度条） ──
@@ -391,14 +494,13 @@
         updateFrame() {
             if (this.engine.state === TD.GameState.MENU) return;
 
-            // 更新波次按钮状态
             const ws = this.engine.waveSystem;
             const btn = this.dom.btnNextWave;
             if (this.engine.state === TD.GameState.READY) {
                 btn.disabled = false;
                 btn.classList.add('pulse-ready');
                 btn.classList.remove('early-call');
-                const txt = '▶ 开始战斗 [Space]';
+                const txt = this.isTouch ? '▶ 开始战斗' : '▶ 开始战斗 [Space]';
                 if (this._lastWaveBtnText !== txt) {
                     btn.textContent = txt;
                     this._lastWaveBtnText = txt;
@@ -408,7 +510,7 @@
                 btn.classList.add('pulse-ready', 'early-call');
                 const sec = Math.ceil(ws.intermissionTimer);
                 const bonus = ws.getEarlyCallBonus();
-                const txt = `⚡ 立即来袭 +${bonus}g (${sec}s)`;
+                const txt = `⚡ 抢波 +${bonus}g (${sec}s)`;
                 if (this._lastWaveBtnText !== txt) {
                     btn.textContent = txt;
                     this._lastWaveBtnText = txt;
@@ -417,14 +519,13 @@
                 btn.disabled = true;
                 btn.classList.remove('pulse-ready', 'early-call');
                 const remain = ws.spawnQueue.length + this.engine.enemies.length;
-                const txt = `⚔️ 敌军剩余 ${remain}`;
+                const txt = `⚔️ 剩余 ${remain}`;
                 if (this._lastWaveBtnText !== txt) {
                     btn.textContent = txt;
                     this._lastWaveBtnText = txt;
                 }
             }
 
-            // 更新三大技能冷却遮罩
             for (const sid of TD.SKILL_ORDER) {
                 const el = this._skillEls[sid];
                 const sk = TD.SKILLS[sid];
@@ -444,14 +545,19 @@
             this.dom.hudGold.textContent = String(e.gold);
             const ws = e.waveSystem;
             if (e.mode === 'endless') {
-                this.dom.hudWave.textContent = `无尽 第 ${Math.max(1, ws.currentWave)} 波`;
+                this.dom.hudWave.textContent = `无尽 第${Math.max(1, ws.currentWave)}波`;
             } else {
-                this.dom.hudWave.textContent = `第 ${ws.currentWave}/${ws.totalCampaignWaves} 波`;
+                this.dom.hudWave.textContent = `${ws.currentWave}/${ws.totalCampaignWaves}波`;
             }
             const curName = ws.currentWaveDef
                 ? ws.currentWaveDef.name
                 : (ws.pendingWaveDef ? `待命：${ws.pendingWaveDef.name}` : '准备布防');
             this.dom.hudWaveName.textContent = curName;
+        }
+
+        hideWavePreview() {
+            this._wavePreviewPinned = false;
+            this._showWavePreview(false);
         }
 
         _showWavePreview(visible) {
@@ -487,9 +593,12 @@
 
         selectPlatform(plat) {
             this.cancelSkillAim();
+            this.hideWavePreview();
             this.state.selectedTower = null;
             this.state.selectedPlatform = plat;
             this.state.previewTowerId = null;
+            this.state.armedTowerId = null;
+            this.state.armedBranchKey = null;
             this.state.previewUpgradeRange = 0;
             this.dom.towerPanel.classList.remove('show');
             this._openBuildPanel(plat);
@@ -497,9 +606,12 @@
 
         selectTower(tower) {
             this.cancelSkillAim();
+            this.hideWavePreview();
             this.state.selectedPlatform = null;
             this.state.selectedTower = tower;
             this.state.previewTowerId = null;
+            this.state.armedTowerId = null;
+            this.state.armedBranchKey = null;
             this.state.previewUpgradeRange = 0;
             this.dom.buildPanel.classList.remove('show');
             this._openTowerPanel(tower);
@@ -509,6 +621,8 @@
             this.state.selectedPlatform = null;
             this.state.selectedTower = null;
             this.state.previewTowerId = null;
+            this.state.armedTowerId = null;
+            this.state.armedBranchKey = null;
             this.state.previewUpgradeRange = 0;
             this.dom.buildPanel.classList.remove('show');
             this.dom.towerPanel.classList.remove('show');
@@ -526,23 +640,32 @@
         }
 
         _positionPopover(panel, worldX, worldY) {
-            // 将世界坐标百分比定位在 stageWrap 内并自动约束防溢出
             const wrap = this.dom.stageWrap;
-            const rect = wrap.getBoundingClientRect();
-            const px = (worldX / TD.WORLD_WIDTH) * rect.width;
-            const py = (worldY / TD.WORLD_HEIGHT) * rect.height;
+            const wrapRect = wrap.getBoundingClientRect();
+            const canvasRect = this.dom.canvas.getBoundingClientRect();
+
+            const px = (canvasRect.left - wrapRect.left) + (worldX / TD.WORLD_WIDTH) * canvasRect.width;
+            const py = (canvasRect.top - wrapRect.top) + (worldY / TD.WORLD_HEIGHT) * canvasRect.height;
 
             panel.style.left = `${px}px`;
             panel.style.top = `${py}px`;
             panel.classList.add('show');
 
+            // 手机竖屏由 CSS 固定在底部操作区，不需桌面坐标偏移
+            if (root.innerWidth <= 768 && root.innerHeight > root.innerWidth) {
+                return;
+            }
+
             const pw = panel.offsetWidth || 320;
-            const ph = panel.offsetHeight || 160;
+            const ph = panel.offsetHeight || 150;
+            const topSafe = root.innerHeight <= 560 ? 44 : 62;
+            const botSafe = root.innerHeight <= 560 ? 54 : 80;
+
             let left = px - pw / 2;
-            let top = py - ph - 36;
-            if (top < 66) top = py + 36;
-            left = TD.MathUtil.clamp(left, 12, Math.max(12, rect.width - pw - 12));
-            top = TD.MathUtil.clamp(top, 64, Math.max(64, rect.height - ph - 84));
+            let top = py - ph - 32;
+            if (top < topSafe) top = py + 32;
+            left = TD.MathUtil.clamp(left, 10, Math.max(10, wrapRect.width - pw - 10));
+            top = TD.MathUtil.clamp(top, topSafe, Math.max(topSafe, wrapRect.height - ph - botSafe));
 
             panel.style.left = `${left}px`;
             panel.style.top = `${top}px`;
@@ -550,19 +673,29 @@
 
         _openBuildPanel(plat) {
             const panel = this.dom.buildPanel;
+            const armed = this.state.armedTowerId;
             const cardsHtml = TD.TOWER_ORDER.map((tid) => {
                 const def = TD.TOWERS[tid];
                 const affordable = this.engine.gold >= def.cost;
+                const isArmed = this.isTouch && armed === tid;
                 return `
-                    <button type="button" class="build-item ${affordable ? '' : 'disabled'}" data-tid="${tid}" style="--t-col:${def.color}">
+                    <button type="button" class="build-item ${affordable ? '' : 'disabled'} ${isArmed ? 'armed' : ''}" data-tid="${tid}" style="--t-col:${def.color}">
                         <span class="bi-key">${def.hotkey}</span>
                         <span class="bi-dot" style="background:${def.color}"></span>
                         <span class="bi-name">${def.name}</span>
                         <span class="bi-tag">${def.tag}</span>
-                        <span class="bi-cost">🪙 ${def.cost}</span>
+                        <span class="bi-cost">${isArmed && affordable ? '✓ 建造' : '🪙 ' + def.cost}</span>
                     </button>
                 `;
             }).join('');
+
+            const tipDefault = this.isTouch
+                ? '轻触炮塔预览射程与连携效果，再次点击即可确认建造'
+                : '悬停炮塔可预览射程与战术定位';
+            const armedDef = armed ? TD.TOWERS[armed] : null;
+            const tipContent = armedDef
+                ? `<b style="color:${armedDef.color}">${armedDef.name}</b>：${armedDef.role} — ${armedDef.synergyHint}`
+                : tipDefault;
 
             panel.innerHTML = `
                 <div class="pop-header">
@@ -570,7 +703,7 @@
                     <button type="button" class="pop-close" data-close="1">✕</button>
                 </div>
                 <div class="build-grid">${cardsHtml}</div>
-                <div class="build-tip" id="build-hover-tip">悬停炮塔可预览射程与战术定位</div>
+                <div class="build-tip" id="build-hover-tip">${tipContent}</div>
             `;
 
             panel.querySelector('[data-close]').addEventListener('click', () => this.clearSelection());
@@ -580,13 +713,31 @@
                 const tid = btn.dataset.tid;
                 const def = TD.TOWERS[tid];
                 btn.addEventListener('mouseenter', () => {
+                    if (this.isTouch) return;
                     this.state.previewTowerId = tid;
                     tipEl.innerHTML = `<b style="color:${def.color}">${def.name}</b>：${def.role} — ${def.synergyHint}`;
                 });
                 btn.addEventListener('mouseleave', () => {
+                    if (this.isTouch) return;
                     this.state.previewTowerId = null;
                 });
-                btn.addEventListener('click', () => this.tryBuildTower(tid));
+                btn.addEventListener('click', () => {
+                    this.unlockAudio();
+                    if (this.isTouch) {
+                        if (this.state.armedTowerId === tid) {
+                            this.tryBuildTower(tid);
+                        } else {
+                            this.state.armedTowerId = tid;
+                            this.state.previewTowerId = tid;
+                            this._openBuildPanel(plat);
+                            if (this.engine.gold < def.cost) {
+                                this.showToast(`${def.name} 需要 🪙${def.cost}（可预览射程）`);
+                            }
+                        }
+                    } else {
+                        this.tryBuildTower(tid);
+                    }
+                });
             });
 
             this._positionPopover(panel, plat.x, plat.y);
@@ -600,6 +751,7 @@
                 ? `${st.dps} → ${Math.round(st.dps * st.rampMaxMult)} DPS`
                 : `${st.damage}${st.burstCount ? '×' + st.burstCount : (st.salvoCount ? '×' + st.salvoCount : '')}`;
             const rateText = def.attackType === 'beam' ? '持续聚能' : `${st.fireRate.toFixed(2)}/s`;
+            const kbd = (txt) => `<span class="kbd-hint">${txt}</span>`;
 
             let actionHtml = '';
             if (tower.canUpgradeLinear()) {
@@ -609,7 +761,7 @@
                 const nextDmg = def.attackType === 'beam' ? `${nextSt.dps} DPS` : `${nextSt.damage}`;
                 actionHtml = `
                     <button type="button" class="tp-upgrade-btn ${ok ? '' : 'disabled'}" id="tp-btn-upgrade" data-range="${nextSt.range}">
-                        <div class="tp-up-main">⬆ 升级至 Lv.${tower.level + 1} [U]</div>
+                        <div class="tp-up-main">⬆ 升级至 Lv.${tower.level + 1} ${kbd('[U]')}</div>
                         <div class="tp-up-sub">威力→${nextDmg} · 射程→${nextSt.range} · 🪙 ${cost}</div>
                     </button>
                 `;
@@ -618,15 +770,17 @@
                 const bB = def.branches.B;
                 const okA = this.engine.gold >= bA.cost;
                 const okB = this.engine.gold >= bB.cost;
+                const armA = this.isTouch && this.state.armedBranchKey === 'A';
+                const armB = this.isTouch && this.state.armedBranchKey === 'B';
                 actionHtml = `
-                    <div class="tp-branch-title">✨ 终极觉醒 · 二选一</div>
+                    <div class="tp-branch-title">✨ 终极觉醒 · 二选一${this.isTouch ? '（点一次预览射程，再点觉醒）' : ''}</div>
                     <div class="tp-branch-grid">
-                        <button type="button" class="tp-branch-btn ${okA ? '' : 'disabled'}" data-branch="A" data-range="${bA.range}" style="--b-col:${bA.color}">
-                            <div class="tb-head"><span>★ ${bA.name}</span><span>🪙${bA.cost}</span></div>
+                        <button type="button" class="tp-branch-btn ${okA ? '' : 'disabled'} ${armA ? 'armed' : ''}" data-branch="A" data-range="${bA.range}" style="--b-col:${bA.color}">
+                            <div class="tb-head"><span>★ ${bA.name}</span><span>${armA && okA ? '✓觉醒' : '🪙' + bA.cost}</span></div>
                             <div class="tb-desc">${bA.shortDesc}</div>
                         </button>
-                        <button type="button" class="tp-branch-btn ${okB ? '' : 'disabled'}" data-branch="B" data-range="${bB.range}" style="--b-col:${bB.color}">
-                            <div class="tb-head"><span>★ ${bB.name}</span><span>🪙${bB.cost}</span></div>
+                        <button type="button" class="tp-branch-btn ${okB ? '' : 'disabled'} ${armB ? 'armed' : ''}" data-branch="B" data-range="${bB.range}" style="--b-col:${bB.color}">
+                            <div class="tb-head"><span>★ ${bB.name}</span><span>${armB && okB ? '✓觉醒' : '🪙' + bB.cost}</span></div>
                             <div class="tb-desc">${bB.shortDesc}</div>
                         </button>
                     </div>
@@ -651,12 +805,12 @@
                 </div>
                 <div class="tp-meta-row">
                     <span>耐久 ${Math.ceil(tower.hp)}/${tower.maxHP} · 击杀 ${tower.kills}</span>
-                    <button type="button" class="tp-mode-btn" id="tp-btn-mode">🎯 ${TD.TargetModeLabels[tower.targetMode]} [F]</button>
+                    <button type="button" class="tp-mode-btn" id="tp-btn-mode">🎯 ${TD.TargetModeLabels[tower.targetMode]} ${kbd('[F]')}</button>
                 </div>
                 ${actionHtml}
                 <div class="tp-footer">
                     ${needRepair ? `<button type="button" class="tp-repair-btn ${this.engine.gold >= repairCost ? '' : 'disabled'}" id="tp-btn-repair">🔧 维修 🪙${repairCost}</button>` : ''}
-                    <button type="button" class="tp-sell-btn" id="tp-btn-sell">💰 出售 +${tower.getSellValue()}g [S]</button>
+                    <button type="button" class="tp-sell-btn" id="tp-btn-sell">💰 出售 +${tower.getSellValue()}g ${kbd('[S]')}</button>
                 </div>
             `;
 
@@ -680,20 +834,40 @@
 
             const upBtn = panel.querySelector('#tp-btn-upgrade');
             if (upBtn) {
-                upBtn.addEventListener('mouseenter', () => { this.state.previewUpgradeRange = Number(upBtn.dataset.range) || 0; });
-                upBtn.addEventListener('mouseleave', () => { this.state.previewUpgradeRange = 0; });
+                upBtn.addEventListener('mouseenter', () => {
+                    if (!this.isTouch) this.state.previewUpgradeRange = Number(upBtn.dataset.range) || 0;
+                });
+                upBtn.addEventListener('mouseleave', () => {
+                    if (!this.isTouch) this.state.previewUpgradeRange = 0;
+                });
                 upBtn.addEventListener('click', () => {
-                    if (this.engine.upgradeTower(tower)) this.refreshContextPanel();
-                    else this.showToast('金币不足！');
+                    if (this.engine.upgradeTower(tower)) {
+                        this.state.previewUpgradeRange = 0;
+                        this.refreshContextPanel();
+                    } else {
+                        this.showToast('金币不足！');
+                    }
                 });
             }
 
             panel.querySelectorAll('.tp-branch-btn').forEach((btn) => {
-                btn.addEventListener('mouseenter', () => { this.state.previewUpgradeRange = Number(btn.dataset.range) || 0; });
-                btn.addEventListener('mouseleave', () => { this.state.previewUpgradeRange = 0; });
+                btn.addEventListener('mouseenter', () => {
+                    if (!this.isTouch) this.state.previewUpgradeRange = Number(btn.dataset.range) || 0;
+                });
+                btn.addEventListener('mouseleave', () => {
+                    if (!this.isTouch) this.state.previewUpgradeRange = 0;
+                });
                 btn.addEventListener('click', () => {
                     const br = btn.dataset.branch;
+                    const range = Number(btn.dataset.range) || 0;
+                    if (this.isTouch && this.state.armedBranchKey !== br) {
+                        this.state.armedBranchKey = br;
+                        this.state.previewUpgradeRange = range;
+                        this._openTowerPanel(tower);
+                        return;
+                    }
                     if (this.engine.upgradeTower(tower, br)) {
+                        this.state.armedBranchKey = null;
                         this.state.previewUpgradeRange = 0;
                         this.refreshContextPanel();
                     } else {
@@ -716,8 +890,15 @@
         refreshContextPanelAffordability() {
             if (this.state.selectedPlatform && !this.state.selectedPlatform.tower) {
                 this.dom.buildPanel.querySelectorAll('.build-item').forEach((btn) => {
-                    const cost = TD.TOWERS[btn.dataset.tid].cost;
-                    btn.classList.toggle('disabled', this.engine.gold < cost);
+                    const tid = btn.dataset.tid;
+                    const cost = TD.TOWERS[tid].cost;
+                    const affordable = this.engine.gold >= cost;
+                    btn.classList.toggle('disabled', !affordable);
+                    const costEl = btn.querySelector('.bi-cost');
+                    if (costEl) {
+                        const isArmed = this.isTouch && this.state.armedTowerId === tid;
+                        costEl.textContent = isArmed && affordable ? '✓ 建造' : `🪙 ${cost}`;
+                    }
                 });
             } else if (this.state.selectedTower && this.state.selectedTower.alive) {
                 this._openTowerPanel(this.state.selectedTower);
@@ -851,7 +1032,7 @@
             } else {
                 d.bestiaryBody.innerHTML = `
                     <div class="bestiary-card" style="--card-col:#38bdf8">
-                        <div class="bc-head"><b>❄️ + ⚡ 元素超导（+28% / +38% 伤害）</b></div>
+                        <div class="bc-head"><b>❄️ + ⚡ 元素超导（+28% / +36% 伤害）</b></div>
                         <p class="bc-desc">先由「霜晶星塔」或「极寒时停」施加寒霜/冻结状态，再用「雷霆线圈」攻击即可触发超导暴击，瞬间融化高血集群与护盾怪。</p>
                     </div>
                     <div class="bestiary-card" style="--card-col:#67e8f9">
@@ -864,7 +1045,7 @@
                     </div>
                     <div class="bestiary-card" style="--card-col:#fde047">
                         <div class="bc-head"><b>🎯 战术微操三大诀窍</b></div>
-                        <p class="bc-desc">1. <b>点击宝箱/树丛下达集火</b>：不仅爆出丰厚金币，还会解锁被占据的黄金建造位！<br>2. <b>点击圣愈祭司优先斩首</b>：防止怪海反复回血。<br>3. <b>波次间歇点击提前来袭 (Space)</b>：立刻收获抢波金币并缩短全技能冷却！</p>
+                        <p class="bc-desc">1. <b>点击宝箱/树丛下达集火</b>：不仅爆出丰厚金币，还会解锁被占据的黄金建造位！<br>2. <b>点击圣愈祭司优先斩首</b>：防止怪海反复回血。<br>3. <b>波次间歇提前抢波</b>：立刻收获抢波金币并缩短全技能冷却！</p>
                     </div>
                 `;
             }
