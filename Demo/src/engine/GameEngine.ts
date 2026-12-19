@@ -55,6 +55,7 @@ export interface EngineHooks {
   onToast?: (msg: string, tone?: 'info' | 'good' | 'warn' | 'epic') => void;
   onOpenPanel?: (panel: 'sect' | 'alchemy' | 'npc' | 'map' | 'ascend', payload?: string) => void;
   onBanner?: (title: string, subtitle: string) => void;
+  onCameraSnap?: () => void;
 }
 
 export class GameEngine {
@@ -197,6 +198,7 @@ export class GameEngine {
     this.player.hp = this.computed.maxHp;
     this.player.qi = this.computed.maxQi;
     this.companions.teleportToPlayer(this.player);
+    this.hooks.onCameraSnap?.();
     this.saveNow();
     this.hooks.onBanner?.('山海问道 · 启程', '青云灵谷灵气初醒，请向太初引路长老问津');
   }
@@ -213,6 +215,7 @@ export class GameEngine {
     this.player.hp = Math.min(this.computed.maxHp, Math.max(1, this.player.hp));
     this.player.qi = Math.min(this.computed.maxQi, this.player.qi);
     this.companions.teleportToPlayer(this.player);
+    this.hooks.onCameraSnap?.();
     this.hooks.onBanner?.('仙缘再续', `${this.player.name} · ${getRealmStage(this.player.realmIndex).fullName}`);
     return true;
   }
@@ -369,25 +372,30 @@ export class GameEngine {
     }
 
     // 5. 战斗、Boss AI、元婴/道友协战、渡劫天雷更新
+    const mapBeforeCombat = this.player.mapId;
     this.combat.update(dt, this.player, this.computed, this.enemies, cb);
-    updateEnemiesAI(dt, map, this.player, this.computed, this.enemies, this.combat, cb);
-    this.companions.update(dt, this.player, this.computed, this.enemies, this.combat, cb);
-    this.tribulation.update(dt, this.player, this.computed, this.enemies, this.combat, cb, (nextRealm, rewardText) => {
-      this.computed = computePlayerStats(this.player);
-      this.player.hp = this.computed.maxHp;
-      this.player.qi = this.computed.maxQi;
-      const stg = getRealmStage(nextRealm);
-      // 突破到筑基/金丹等时解锁对应境界非宗门技能
-      for (const sk of ALL_SKILL_LIST) {
-        if (!sk.sectExclusive && sk.unlockMajorRealm <= stg.majorIndex && !this.player.unlockedSkills.includes(sk.id)) {
-          this.player.unlockedSkills.push(sk.id);
+    // 若玩家在战斗结算瞬间战败复活或切换了地图，立刻跳过本帧后续怪物 AI，杜绝残留弹幕/预警
+    if (this.player.mapId === mapBeforeCombat) {
+      updateEnemiesAI(dt, map, this.player, this.computed, this.enemies, this.combat, cb);
+    }
+    if (this.player.mapId === mapBeforeCombat) {
+      this.companions.update(dt, this.player, this.computed, this.enemies, this.combat, cb);
+      this.tribulation.update(dt, this.player, this.computed, this.enemies, this.combat, cb, (nextRealm, rewardText) => {
+        this.computed = computePlayerStats(this.player);
+        this.player.hp = this.computed.maxHp;
+        this.player.qi = this.computed.maxQi;
+        const stg = getRealmStage(nextRealm);
+        // 突破到筑基/金丹等时解锁对应境界非宗门技能
+        for (const sk of ALL_SKILL_LIST) {
+          if (!sk.sectExclusive && sk.unlockMajorRealm <= stg.majorIndex && !this.player.unlockedSkills.includes(sk.id)) {
+            this.player.unlockedSkills.push(sk.id);
+          }
         }
-      }
-      this.hooks.onBanner?.(`渡劫成功 · 踏入【${stg.fullName}】`, rewardText);
-      this.hooks.onToast?.(rewardText, 'epic');
-      this.quests.syncRealmQuest(this.player, cb, (e) => this.gainExp(e));
-      this.saveNow();
-    });
+        this.hooks.onBanner?.(`渡劫成功 · 踏入【${stg.fullName}】`, rewardText);
+        this.quests.syncRealmQuest(this.player, cb, (e) => this.gainExp(e));
+        this.saveNow();
+      });
+    }
 
     // 6. 掉落物磁吸拾取
     for (let i = this.lootDrops.length - 1; i >= 0; i--) {
@@ -641,6 +649,7 @@ export class GameEngine {
     this.player.x = customX ?? targetMap.spawnPoint.x;
     this.player.y = customY ?? targetMap.spawnPoint.y;
     this.companions.teleportToPlayer(this.player);
+    this.hooks.onCameraSnap?.();
 
     // 进入秘境时若 Boss 仍在冷却但距离上次进入较久，若玩家刚挑战完可自动重置活态小怪，保持副本可重复刷取
     if (targetMapId !== 'overworld') {
@@ -1193,6 +1202,7 @@ export class GameEngine {
     this.player.qi = this.computed.maxQi;
     this.player.invulnTimer = 2.5;
     this.companions.teleportToPlayer(this.player);
+    this.hooks.onCameraSnap?.();
     this.hooks.onBanner?.('元神归位 · 重整旗鼓', `已护送回【${respawnLm.name}】（微损修为 ${expLoss}）`);
     this.saveNow();
   }
@@ -1222,6 +1232,7 @@ export class GameEngine {
     let bestD = 92;
 
     for (const npc of map.npcs) {
+      if (this.player.activeCompanionId === npc.defId) continue;
       const d = dist(this.player.x, this.player.y, npc.x, npc.y);
       if (d < bestD) {
         bestD = d;

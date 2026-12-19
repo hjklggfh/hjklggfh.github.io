@@ -20,6 +20,7 @@ function bootstrap(): void {
     onToast: (msg, tone) => ui?.showToast(msg, tone),
     onBanner: (title, sub) => ui?.showBanner(title, sub),
     onOpenPanel: (panel, payload) => ui?.openPanel(panel, payload),
+    onCameraSnap: () => renderer.snapCameraToPlayer(engine.player),
   });
 
   const getAimFromScreen = (sx?: number, sy?: number): number | undefined => {

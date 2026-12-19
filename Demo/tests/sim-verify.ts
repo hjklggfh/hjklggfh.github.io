@@ -195,7 +195,64 @@ while (!finalBoss.dead && bossTicks < 1800) {
 assert(finalBoss.dead, '化神圆满配仙品法宝应可激战击败焚天灭世魔尊');
 assert(engine.performAscension() && engine.player.ascended && engine.player.ascensionLevel === 1, '斩魔后应可白日飞升');
 
-// 10. 验证独立存档 key 读写闭环
+// 10. 回归检验：满血服回血丹不扣药 + 秘境 Boss 战阵亡瞬间清空弹幕预警且零异常
+engine.player.hp = engine.computed.maxHp;
+const healBefore = engine.player.items.pill_heal_1 ?? 0;
+engine.player.items.pill_heal_1 = healBefore + 2;
+assert(!engine.useInventoryItem('pill_heal_1'), '满血时服用纯回血丹应被拦截');
+assert(engine.player.items.pill_heal_1 === healBefore + 2, '满血拦截后不应扣减丹药数量');
+
+engine.enterMap('cave_qingyun');
+engine.combat.projectiles.push(
+  {
+    id: 'test_proj_1',
+    owner: 'enemy',
+    x: engine.player.x,
+    y: engine.player.y,
+    vx: 0,
+    vy: 0,
+    radius: 20,
+    damage: 999999,
+    element: 'spirit',
+    color: '#ff0000',
+    accent: '#ffffff',
+    life: 2,
+    maxLife: 2,
+    pierce: 1,
+    hitIds: new Set(),
+    shape: 'demon_orb',
+    rotation: 0,
+  },
+  {
+    id: 'test_proj_2',
+    owner: 'enemy',
+    x: engine.player.x + 200,
+    y: engine.player.y,
+    vx: 0,
+    vy: 0,
+    radius: 20,
+    damage: 10,
+    element: 'spirit',
+    color: '#ff0000',
+    accent: '#ffffff',
+    life: 2,
+    maxLife: 2,
+    pierce: 1,
+    hitIds: new Set(),
+    shape: 'demon_orb',
+    rotation: 0,
+  }
+);
+engine.player.invulnTimer = 0;
+engine.player.shield = 0;
+engine.update(0.05, { x: 0, y: 0 });
+assert(engine.player.mapId === 'overworld', '秘境阵亡应安全复活回大世界');
+assert(
+  engine.combat.projectiles.length === 0 && engine.combat.telegraphs.length === 0 && engine.combat.hazards.length === 0,
+  '复活后大世界绝不应残留任何秘境弹幕或红圈预警'
+);
+
+// 11. 验证独立存档 key 读写闭环
 assert(engine.saveNow(), '应可保存存档');
 assert(memStore.has(SAVE_STORAGE_KEY), `应写入独立存档键 ${SAVE_STORAGE_KEY}`);
 const engine2 = new GameEngine();

@@ -98,6 +98,9 @@ export class UIManager {
 
   private bannerTimer: number | null = null;
   private lastMiniMapTime = 0;
+  private lastToastMsg = '';
+  private lastToastAt = 0;
+  private backdropDown = false;
 
   constructor(
     root: HTMLElement,
@@ -248,17 +251,17 @@ export class UIManager {
               <button class="tw-btn tw-atk" id="xx-t-atk" type="button">
                 <span class="ic">${SVG_ICONS.sword}</span><span>剑斩</span>
               </button>
-              <button class="tw-btn tw-dash" id="xx-t-dash" type="button">
+              <button class="tw-btn tw-dash" id="xx-t-dash" type="button" aria-label="身法瞬步" title="身法瞬步">
                 <span class="ic">${SVG_ICONS.dash}</span><span class="cd"></span>
               </button>
               <button class="tw-btn tw-sk s0" data-tslot="0" type="button"><span class="nm">技1</span><span class="cd"></span></button>
               <button class="tw-btn tw-sk s1" data-tslot="1" type="button"><span class="nm">技2</span><span class="cd"></span></button>
               <button class="tw-btn tw-sk s2" data-tslot="2" type="button"><span class="nm">技3</span><span class="cd"></span></button>
               <button class="tw-btn tw-sk s3" data-tslot="3" type="button"><span class="nm">技4</span><span class="cd"></span></button>
-              <button class="tw-btn tw-ult" id="xx-t-domain" type="button"><span class="ic">${SVG_ICONS.crown}</span><span class="cd"></span></button>
-              <button class="tw-btn tw-util tw-flight" id="xx-t-flight" type="button"><span class="ic">${SVG_ICONS.flight}</span></button>
-              <button class="tw-btn tw-util tw-med" id="xx-t-meditate" type="button"><span class="ic">${SVG_ICONS.lotus}</span></button>
-              <button class="tw-btn tw-util tw-heal" id="xx-t-heal" type="button"><span class="ic">${SVG_ICONS.pill}</span><span class="cnt">0</span></button>
+              <button class="tw-btn tw-ult" id="xx-t-domain" type="button" aria-label="本命剑阵" title="本命剑阵"><span class="ic">${SVG_ICONS.crown}</span><span class="cd"></span></button>
+              <button class="tw-btn tw-util tw-flight" id="xx-t-flight" type="button" aria-label="御剑飞行" title="御剑飞行"><span class="ic">${SVG_ICONS.flight}</span></button>
+              <button class="tw-btn tw-util tw-med" id="xx-t-meditate" type="button" aria-label="灵脉打坐" title="灵脉打坐"><span class="ic">${SVG_ICONS.lotus}</span></button>
+              <button class="tw-btn tw-util tw-heal" id="xx-t-heal" type="button" aria-label="服用回血丹" title="服用回血丹"><span class="ic">${SVG_ICONS.pill}</span><span class="cnt">0</span></button>
             </div>
           </div>
         </div>
@@ -490,9 +493,13 @@ export class UIManager {
       this.engine.interactNearest();
     });
 
-    // 弹窗背景关闭与内部代理事件
+    // 弹窗背景关闭（仅当按下与抬起均落在遮罩背景上时才关闭，彻底杜绝滚动边缘点击误关）
+    this.modalWrapEl.addEventListener('pointerdown', (e) => {
+      this.backdropDown = e.target === this.modalWrapEl;
+    });
     this.modalWrapEl.addEventListener('click', (e) => {
-      if (e.target === this.modalWrapEl) this.closePanel();
+      if (this.backdropDown && e.target === this.modalWrapEl) this.closePanel();
+      this.backdropDown = false;
     });
     this.modalCardEl.addEventListener('click', (e) => this.handleModalAction(e));
   }
@@ -573,17 +580,21 @@ export class UIManager {
   }
 
   showToast(msg: string, tone: 'info' | 'good' | 'warn' | 'epic' = 'info'): void {
+    const now = performance.now();
+    if (msg === this.lastToastMsg && now - this.lastToastAt < 1800) return;
+    this.lastToastMsg = msg;
+    this.lastToastAt = now;
     const el = document.createElement('div');
     el.className = `toast-item tone-${tone}`;
     el.textContent = msg;
     this.toastStackEl.appendChild(el);
-    while (this.toastStackEl.children.length > 4) {
+    while (this.toastStackEl.children.length > 3) {
       this.toastStackEl.firstElementChild?.remove();
     }
     window.setTimeout(() => {
       el.classList.add('fade');
       window.setTimeout(() => el.remove(), 350);
-    }, 3200);
+    }, 3000);
   }
 
   showBanner(title: string, subtitle: string): void {
@@ -790,7 +801,7 @@ export class UIManager {
           <h2 class="m-title">${title}</h2>
           <div class="m-sub">${sub}</div>
         </div>
-        <button class="m-close" data-act="close" type="button">${SVG_ICONS.close}</button>
+        <button class="m-close" data-act="close" type="button" aria-label="关闭窗口" title="关闭窗口">${SVG_ICONS.close}</button>
       </div>
     `;
   }
@@ -885,6 +896,10 @@ export class UIManager {
           const rar = RARITY_META[eq.rarity];
           const tot = getEquipmentTotalStats(eq);
           const enhCost = getEnhanceCost(eq);
+          const isMaxEnh = eq.enhanceLevel >= 10;
+          const canEnh = !isMaxEnh && p.spiritStones >= enhCost.stones && (p.items[enhCost.oreId] ?? 0) >= enhCost.oreCount;
+          const reforgeStones = 45 + eq.tier * 25;
+          const canReforge = p.spiritStones >= reforgeStones && (p.items.stone_reforge ?? 0) >= 1;
           return `
             <div class="gear-card" style="--rc:${rar.color}">
               <div class="gc-top">
@@ -896,8 +911,8 @@ export class UIManager {
                 ${eq.affixes.map((a) => `<span>${a.label} +${a.isPercent ? `${Math.round(a.value * 100)}%` : a.value}</span>`).join('')}
               </div>
               <div class="gc-btns">
-                <button class="btn-mini" data-act="enhance-gear" data-id="${eq.uid}" type="button">淬炼+1 (${enhCost.stones}石/${ITEMS[enhCost.oreId]?.name}×${enhCost.oreCount})</button>
-                <button class="btn-mini" data-act="reforge-gear" data-id="${eq.uid}" type="button">洗词条 (洗炼石×1)</button>
+                <button class="btn-mini ${canEnh ? 'active' : 'disabled-look'}" data-act="enhance-gear" data-id="${eq.uid}" type="button">${isMaxEnh ? '已至极境 +10' : `淬炼至 +${eq.enhanceLevel + 1} (${enhCost.stones}石/${ITEMS[enhCost.oreId]?.name}×${enhCost.oreCount})`}</button>
+                <button class="btn-mini ${canReforge ? '' : 'disabled-look'}" data-act="reforge-gear" data-id="${eq.uid}" type="button">洗词条 (洗炼石×1)</button>
               </div>
             </div>
           `;
@@ -986,7 +1001,7 @@ export class UIManager {
               <div class="ir-desc">基础 攻+${tpl.baseAtk} 防+${tpl.baseDef} 血+${tpl.baseHp} · 耗材：${ingText} · 灵石 ${tpl.spiritStones}</div>
             </div>
             <div class="ir-actions">
-              <button class="btn-mini ${ok ? 'active' : ''}" data-act="forge-gear" data-id="${tpl.id}" type="button">开炉锻造</button>
+              <button class="btn-mini ${ok ? 'active' : 'disabled-look'}" data-act="forge-gear" data-id="${tpl.id}" type="button">${ok ? '开炉锻造' : '材料不足'}</button>
             </div>
           </div>
         `;
@@ -1023,7 +1038,7 @@ export class UIManager {
             <div class="ing-line">${ingHtml} <span class="${p.spiritStones >= rec.spiritStones ? 'ok-ing' : 'lack-ing'}">灵石 ${rec.spiritStones}</span></div>
           </div>
           <div class="ir-actions">
-            <button class="btn-mini ${ok ? 'active' : ''}" data-act="craft-pill" data-id="${rec.id}" type="button">开炉炼丹</button>
+            <button class="btn-mini ${ok ? 'active' : 'disabled-look'}" data-act="craft-pill" data-id="${rec.id}" type="button">${ok ? '开炉炼丹' : '材料不足'}</button>
           </div>
         </div>
       `;
@@ -1053,6 +1068,11 @@ export class UIManager {
     const bountyHtml = sect.bounties
       .map((b) => {
         const isCurrent = isMine && p.activeBounty?.bountyId === b.id;
+        const canClaim =
+          isCurrent &&
+          (b.kind === 'gather_item'
+            ? (p.items[b.targetKey] ?? 0) >= b.targetCount
+            : Boolean(p.activeBounty?.completed));
         return `
           <div class="item-row">
             <div class="ir-main">
@@ -1063,8 +1083,8 @@ export class UIManager {
               ${
                 isMine
                   ? isCurrent
-                    ? `<button class="btn-mini active" data-act="claim-bounty" type="button">交割领赏</button>`
-                    : `<button class="btn-mini" data-act="accept-bounty" data-id="${b.id}" type="button">承接悬赏</button>`
+                    ? `<button class="btn-mini ${canClaim ? 'active' : 'disabled-look'}" data-act="claim-bounty" type="button">${canClaim ? '交割领赏' : `进行中 ${p.activeBounty!.progress}/${b.targetCount}`}</button>`
+                    : `<button class="btn-mini" data-act="accept-bounty" data-id="${b.id}" type="button">${p.activeBounty ? '改接此赏' : '承接悬赏'}</button>`
                   : `<span class="lock-hint">需拜入本宗</span>`
               }
             </div>
@@ -1076,6 +1096,7 @@ export class UIManager {
     const shopHtml = sect.shop
       .map((sh) => {
         const ownedSkill = sh.kind === 'skill' && p.unlockedSkills.includes(sh.refId);
+        const canBuy = isMine && p.sectRank >= sh.minRank && p.sectContribution >= sh.costContribution;
         return `
           <div class="item-row">
             <div class="ir-main">
@@ -1087,7 +1108,7 @@ export class UIManager {
                 ownedSkill
                   ? `<span class="tag good">已领悟</span>`
                   : isMine
-                  ? `<button class="btn-mini active" data-act="buy-sect" data-id="${sh.id}" type="button">兑换</button>`
+                  ? `<button class="btn-mini ${canBuy ? 'active' : 'disabled-look'}" data-act="buy-sect" data-id="${sh.id}" type="button">${canBuy ? '兑换' : '条件未满'}</button>`
                   : `<span class="lock-hint">本宗专属</span>`
               }
             </div>
@@ -1195,7 +1216,7 @@ export class UIManager {
                   <div class="ir-desc">${it.description}</div>
                 </div>
                 <div class="ir-actions">
-                  <button class="btn-mini active" data-act="buy-merchant" data-id="${iid}" type="button">${it.price} 灵石购入</button>
+                  <button class="btn-mini ${p.spiritStones >= it.price ? 'active' : 'disabled-look'}" data-act="buy-merchant" data-id="${iid}" type="button">${it.price} 灵石购入</button>
                 </div>
               </div>
             `;
@@ -1210,10 +1231,10 @@ export class UIManager {
         <div class="npc-quote" style="--nc:${npc.color}">“${this.npcLastReply || npc.greeting}”</div>
         ${npc.companionBonusDesc ? `<div class="ir-bonus">${npc.companionBonusDesc}</div>` : ''}
         <div class="npc-actions-row">
-          <button class="btn-mini active" data-act="gift-npc" data-id="${npc.id}" type="button">赠礼 · ${favItem?.name ?? '灵物'} (拥有 ${favCnt}，好感+15)</button>
+          <button class="btn-mini ${favCnt > 0 ? 'active' : 'disabled-look'}" data-act="gift-npc" data-id="${npc.id}" type="button">赠礼 · ${favItem?.name ?? '灵物'} (拥有 ${favCnt}，好感+15)</button>
           ${
             npc.role === 'companion'
-              ? `<button class="btn-mini ${recruited ? 'danger' : 'active'}" data-act="recruit-npc" data-id="${npc.id}" type="button">${recruited ? '暂别休整' : '邀请同行助战'}</button>`
+              ? `<button class="btn-mini ${recruited ? 'danger' : aff >= (npc.recruitAffection ?? 40) ? 'active' : 'disabled-look'}" data-act="recruit-npc" data-id="${npc.id}" type="button">${recruited ? '暂别休整' : '邀请同行助战'}</button>`
               : ''
           }
         </div>

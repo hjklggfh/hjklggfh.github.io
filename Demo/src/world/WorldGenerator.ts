@@ -213,14 +213,22 @@ function buildCaveMap(
     }
   }
 
-  // 入口大厅 (22, 36) -> 中央通道 -> 圆形 Boss 祭坛 (22, 13)
-  paintCircle(tiles, w, h, 22, 36, 5.5, TileType.CaveFloor);
-  paintCircle(tiles, w, h, 22, 26, 4.5, TileType.CaveFloor);
-  paintCircle(tiles, w, h, 14, 25, 3.6, TileType.CaveFloor);
-  paintCircle(tiles, w, h, 30, 25, 3.6, TileType.CaveFloor);
+  // 入口大厅 (22, 36) -> 宽阔笔直中央神道(绝不卡角) -> 圆形 Boss 祭坛 (22, 13)
+  paintCircle(tiles, w, h, 22, 36, 5.8, TileType.CaveFloor);
+  paintCircle(tiles, w, h, 22, 26, 4.8, TileType.CaveFloor);
+  paintCircle(tiles, w, h, 14, 25, 3.8, TileType.CaveFloor);
+  paintCircle(tiles, w, h, 30, 25, 3.8, TileType.CaveFloor);
   paintCircle(tiles, w, h, 22, 13, 9.2, TileType.Courtyard);
-  paintRoad(tiles, w, h, 22, 36, 22, 13, noise);
-  paintRoad(tiles, w, h, 14, 25, 30, 25, noise);
+  for (let y = 13; y <= 37; y++) {
+    for (let x = 20; x <= 24; x++) {
+      tiles[y * w + x] = TileType.StonePath;
+    }
+  }
+  for (let x = 14; x <= 30; x++) {
+    for (let y = 24; y <= 26; y++) {
+      tiles[y * w + x] = TileType.StonePath;
+    }
+  }
 
   const meta = BIOME_META[biome];
   const decorations: WorldMapData['decorations'] = [];

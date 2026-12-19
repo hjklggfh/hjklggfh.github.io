@@ -73,6 +73,12 @@ export class CanvasRenderer {
     this.chunkCache.clear();
   }
 
+  snapCameraToPlayer(player: { x: number; y: number }): void {
+    this.camX = player.x;
+    this.camY = player.y;
+    this.camInitialized = true;
+  }
+
   screenToWorld(sx: number, sy: number): { x: number; y: number } {
     return {
       x: sx + this.camX - this.width / 2,
@@ -187,10 +193,11 @@ export class CanvasRenderer {
       ctx.restore();
     }
 
-    // 5. 按 Y 坐标纵深排序绘制 NPC、敌人、道友与主角
-    const drawList: Array<{ y: number; draw: () => void }> = [];
-    for (const npc of map.npcs) {
-      if (npc.x < minX || npc.x > maxX || npc.y < minY || npc.y > maxY) continue;
+      // 5. 按 Y 坐标纵深排序绘制 NPC、敌人、道友与主角
+      const drawList: Array<{ y: number; draw: () => void }> = [];
+      for (const npc of map.npcs) {
+        if (player.activeCompanionId === npc.defId) continue; // 已随行道友不再于宗门原地重复站岗
+        if (npc.x < minX || npc.x > maxX || npc.y < minY || npc.y > maxY) continue;
       drawList.push({
         y: npc.y,
         draw: () =>
@@ -226,12 +233,18 @@ export class CanvasRenderer {
         ctx.restore();
       }
 
-      // 7. 屏幕空间：昼夜光影与天气粒子（水墨意境收尾）
+      // 7. 屏幕空间：昼夜光影与天气粒子（地下洞天秘境不下雨/雪，改为幽秘灵尘）
+      const isCave = map.id !== 'overworld';
+      const effectiveWeather: WeatherType = isCave
+        ? map.id === 'cave_fentian'
+          ? 'embers'
+          : 'mist'
+        : engine.atmosphere.weather;
       this.drawWeatherAndAmbient(
         ctx,
         dt,
-        engine.atmosphere.weather,
-        engine.atmosphere.getAmbientOverlay(Boolean(engine.tribulation.state?.active), map.id !== 'overworld')
+        effectiveWeather,
+        engine.atmosphere.getAmbientOverlay(Boolean(engine.tribulation.state?.active), isCave)
       );
     } finally {
       ctx.restore();

@@ -28,11 +28,13 @@ export class CombatSystem {
   public projectiles: ActiveProjectile[] = [];
   public telegraphs: TelegraphZone[] = [];
   public hazards: GroundHazard[] = [];
+  private transientResetToken = 0;
 
   clearTransient(): void {
     this.projectiles.length = 0;
     this.telegraphs.length = 0;
     this.hazards.length = 0;
+    this.transientResetToken += 1;
   }
 
   performBasicAttack(
@@ -718,10 +720,13 @@ export class CombatSystem {
     }
 
     const activeEnemies = enemies.filter((e) => !e.dead && e.mapId === player.mapId);
+    const frameToken = this.transientResetToken;
 
     // 弹道更新
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      if (this.transientResetToken !== frameToken) return;
       const p = this.projectiles[i];
+      if (!p) continue;
       p.life -= dt;
       if (p.life <= 0) {
         this.projectiles.splice(i, 1);
@@ -752,6 +757,7 @@ export class CombatSystem {
           if (dist(p.x, p.y, en.x, en.y) <= p.radius + en.radius) {
             p.hitIds.add(en.id);
             this.applyComputedDamageToEnemy(player, stats, en, p.damage, Boolean(p.isCrit), p.element, p.statusEffect, cb);
+            if (this.transientResetToken !== frameToken) return;
             p.pierce -= 1;
             if (p.pierce <= 0) {
               destroyed = true;
@@ -759,22 +765,26 @@ export class CombatSystem {
             }
           }
         }
-        if (destroyed) this.projectiles.splice(i, 1);
+        if (destroyed && i < this.projectiles.length) this.projectiles.splice(i, 1);
       } else {
         // 敌人弹幕命中玩家
         if (dist(p.x, p.y, player.x, player.y) <= p.radius + player.radius) {
-          this.damagePlayer(player, stats, p.damage, p.element, false, cb);
           this.projectiles.splice(i, 1);
+          this.damagePlayer(player, stats, p.damage, p.element, false, cb);
+          if (this.transientResetToken !== frameToken) return;
         }
       }
     }
 
     // 预警红圈 / 天雷落点结算
     for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      if (this.transientResetToken !== frameToken) return;
       const tg = this.telegraphs[i];
+      if (!tg) continue;
       tg.elapsed += dt;
       if (tg.elapsed >= tg.delay && !tg.triggered) {
         tg.triggered = true;
+        this.telegraphs.splice(i, 1);
         if (tg.owner === 'player') {
           cb.onSound('fire');
           cb.onShake(8);
@@ -820,15 +830,17 @@ export class CombatSystem {
               : d <= tg.radius + player.radius;
           if (hit) {
             this.damagePlayer(player, stats, tg.damage, tg.element, isTrib, cb);
+            if (this.transientResetToken !== frameToken) return;
           }
         }
-        this.telegraphs.splice(i, 1);
       }
     }
 
     // 地面持续法阵更新
     for (let i = this.hazards.length - 1; i >= 0; i--) {
+      if (this.transientResetToken !== frameToken) return;
       const hz = this.hazards[i];
+      if (!hz) continue;
       hz.life -= dt;
       if (hz.life <= 0) {
         this.hazards.splice(i, 1);
@@ -847,6 +859,7 @@ export class CombatSystem {
         } else {
           if (dist(hz.x, hz.y, player.x, player.y) <= hz.radius + player.radius) {
             this.damagePlayer(player, stats, hz.dps * hz.tickInterval, hz.element, false, cb);
+            if (this.transientResetToken !== frameToken) return;
           }
         }
       }

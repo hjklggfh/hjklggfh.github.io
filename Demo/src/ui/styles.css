@@ -407,9 +407,7 @@ button {
   font-size: 12px;
   font-weight: 700;
   color: var(--gold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
 }
 
 .quest-nav-btn {
@@ -448,7 +446,8 @@ button {
   top: max(12px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
-  width: min(400px, 52vw);
+  width: min(350px, calc(100vw - 560px));
+  min-width: 240px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -707,7 +706,12 @@ button {
 }
 
 .dock-btn.locked {
-  opacity: 0.48;
+  opacity: 0.65;
+}
+
+.dock-btn.locked .ic,
+.dock-btn.locked .sub {
+  opacity: 0.12;
 }
 
 .dock-btn.cooling::after {
@@ -895,7 +899,12 @@ button {
 }
 
 .tw-btn.locked {
-  opacity: 0.42;
+  opacity: 0.65;
+}
+
+.tw-btn.locked .ic,
+.tw-btn.locked .nm {
+  opacity: 0.12;
 }
 
 .tw-btn.active-glow {
@@ -962,7 +971,7 @@ button {
 /* === 横幅与提示 === */
 .scene-banner {
   position: fixed;
-  top: 20%;
+  top: 25%;
   left: 50%;
   transform: translateX(-50%);
   padding: 14px 32px;
@@ -1084,7 +1093,7 @@ button {
 }
 
 .m-body {
-  padding: 14px 18px 18px;
+  padding: 14px 18px 36px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -1259,6 +1268,13 @@ button {
   background: rgba(120, 34, 30, 0.6);
 }
 
+.btn-mini.disabled-look {
+  opacity: 0.48;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(16, 26, 28, 0.72);
+  color: var(--muted);
+}
+
 .sect-hero {
   display: flex;
   align-items: center;
@@ -1361,8 +1377,8 @@ button {
     grid-template-columns: repeat(2, 1fr);
   }
   .toast-stack {
-    bottom: auto;
-    top: max(164px, calc(154px + env(safe-area-inset-top)));
+    bottom: 248px;
+    top: auto;
   }
 }
 

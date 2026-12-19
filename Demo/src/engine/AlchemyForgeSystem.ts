@@ -162,8 +162,19 @@ export function consumeItem(
     return false;
   }
 
-  player.items[itemId] = count - 1;
+  // 防止满血/满灵时误触浪费回复丹药
   const eff = def.effect;
+  const isPureRestore = !eff.expGain && !eff.buffStat;
+  if (isPureRestore) {
+    const needHp = Boolean(eff.hpRestore) && player.hp < stats.maxHp - 0.5;
+    const needQi = Boolean(eff.qiRestore) && player.qi < stats.maxQi - 0.5;
+    if (!needHp && !needQi) {
+      cb.onToast(eff.hpRestore && !eff.qiRestore ? '当前气血已满，无需服药' : '当前灵力充沛，无需服药', 'info');
+      return false;
+    }
+  }
+
+  player.items[itemId] = count - 1;
   if (eff.hpRestore) {
     const heal = Math.round(stats.maxHp * eff.hpRestore);
     player.hp = Math.min(stats.maxHp, player.hp + heal);

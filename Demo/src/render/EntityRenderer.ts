@@ -72,9 +72,18 @@ export function drawNpc(
   ctx.fillText(tag, 0, -49);
 
   if (def.role === 'companion' && affection > 0) {
-    ctx.font = '10.5px "PingFang SC", sans-serif';
-    ctx.fillStyle = '#ffe082';
-    ctx.fillText(`好感 ${affection}`, 0, -68);
+    ctx.font = '600 10px "PingFang SC", "Microsoft YaHei", sans-serif';
+    const affTxt = `好感 ${affection}`;
+    const aw = ctx.measureText(affTxt).width + 12;
+    ctx.fillStyle = 'rgba(18, 28, 28, 0.84)';
+    ctx.beginPath();
+    ctx.roundRect(-aw / 2, -82, aw, 16, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(240, 202, 109, 0.55)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.fillStyle = '#ffe48a';
+    ctx.fillText(affTxt, 0, -70);
   }
   ctx.restore();
 }
