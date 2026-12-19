@@ -58,13 +58,19 @@ export class CanvasRenderer {
   }
 
   resize(): void {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.canvas.width = Math.round(this.width * this.dpr);
-    this.canvas.height = Math.round(this.height * this.dpr);
+    const isMobile = window.innerWidth <= 900;
+    const maxDpr = isMobile ? 1.5 : 2;
+    this.dpr = Math.min(maxDpr, Math.max(1, window.devicePixelRatio || 1));
+    this.width = Math.max(1, window.innerWidth || 360);
+    this.height = Math.max(1, window.innerHeight || 640);
+    this.canvas.width = Math.max(1, Math.round(this.width * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(this.height * this.dpr));
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
+  }
+
+  resetCache(): void {
+    this.chunkCache.clear();
   }
 
   screenToWorld(sx: number, sy: number): { x: number; y: number } {
@@ -99,29 +105,34 @@ export class CanvasRenderer {
     const shakeX = engine.screenShake > 0.2 ? (Math.random() - 0.5) * engine.screenShake * 1.6 : 0;
     const shakeY = engine.screenShake > 0.2 ? (Math.random() - 0.5) * engine.screenShake * 1.6 : 0;
 
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.save();
-    ctx.scale(this.dpr, this.dpr);
-    ctx.fillStyle = '#0f1b1d';
-    ctx.fillRect(0, 0, this.width, this.height);
+    try {
+      ctx.scale(this.dpr, this.dpr);
+      ctx.fillStyle = '#0f1b1d';
+      ctx.fillRect(0, 0, this.width, this.height);
 
-    const viewLeft = Math.round(clampedCamX - halfW + shakeX);
-    const viewTop = Math.round(clampedCamY - halfH + shakeY);
+      const viewLeft = Math.round(clampedCamX - halfW + shakeX);
+      const viewTop = Math.round(clampedCamY - halfH + shakeY);
 
-    ctx.save();
-    ctx.translate(-viewLeft, -viewTop);
+      ctx.save();
+      try {
+        ctx.translate(-viewLeft, -viewTop);
 
-    // 1. 分块青绿水墨地形绘制（整数视口对齐 + 0.5px 抗缝重叠，杜绝分块接缝）
-    const startCx = Math.max(0, Math.floor(viewLeft / CHUNK_PX));
-    const endCx = Math.min(Math.ceil(mapPxW / CHUNK_PX) - 1, Math.floor((viewLeft + this.width) / CHUNK_PX));
-    const startCy = Math.max(0, Math.floor(viewTop / CHUNK_PX));
-    const endCy = Math.min(Math.ceil(mapPxH / CHUNK_PX) - 1, Math.floor((viewTop + this.height) / CHUNK_PX));
+        // 1. 分块青绿水墨地形绘制（整数视口对齐 + 0.75px 抗缝重叠 + 显存安全兜底）
+        const startCx = Math.max(0, Math.floor(viewLeft / CHUNK_PX));
+        const endCx = Math.min(Math.ceil(mapPxW / CHUNK_PX) - 1, Math.floor((viewLeft + this.width) / CHUNK_PX));
+        const startCy = Math.max(0, Math.floor(viewTop / CHUNK_PX));
+        const endCy = Math.min(Math.ceil(mapPxH / CHUNK_PX) - 1, Math.floor((viewTop + this.height) / CHUNK_PX));
 
-    for (let cy = startCy; cy <= endCy; cy++) {
-      for (let cx = startCx; cx <= endCx; cx++) {
-        const chunkCanvas = this.chunkCache.getChunk(map, cx, cy);
-        ctx.drawImage(chunkCanvas, cx * CHUNK_PX, cy * CHUNK_PX, CHUNK_PX + 0.75, CHUNK_PX + 0.75);
-      }
-    }
+        for (let cy = startCy; cy <= endCy; cy++) {
+          for (let cx = startCx; cx <= endCx; cx++) {
+            const chunkCanvas = this.chunkCache.getChunk(map, cx, cy);
+            if (chunkCanvas) {
+              ctx.drawImage(chunkCanvas, cx * CHUNK_PX, cy * CHUNK_PX, CHUNK_PX + 0.75, CHUNK_PX + 0.75);
+            }
+          }
+        }
 
     // 2. 自动寻路青金灵气引路虚线
     if (engine.autoPath.length > 0) {
@@ -207,22 +218,24 @@ export class CanvasRenderer {
 
     drawNascentAvatar(ctx, engine.companions.nascentAvatar, nowSec);
 
-    // 6. 弹道、水墨技能特效、伤害飘字
-    drawProjectiles(ctx, engine.combat.projectiles);
-    drawVfx(ctx, engine.vfxList);
-    drawFloatingTexts(ctx, engine.floatingTexts);
+        // 6. 弹道、水墨技能特效、伤害飘字
+        drawProjectiles(ctx, engine.combat.projectiles);
+        drawVfx(ctx, engine.vfxList);
+        drawFloatingTexts(ctx, engine.floatingTexts);
+      } finally {
+        ctx.restore();
+      }
 
-    ctx.restore();
-
-    // 7. 屏幕空间：昼夜光影与天气粒子（水墨意境收尾）
-    this.drawWeatherAndAmbient(
-      ctx,
-      dt,
-      engine.atmosphere.weather,
-      engine.atmosphere.getAmbientOverlay(Boolean(engine.tribulation.state?.active), map.id !== 'overworld')
-    );
-
-    ctx.restore();
+      // 7. 屏幕空间：昼夜光影与天气粒子（水墨意境收尾）
+      this.drawWeatherAndAmbient(
+        ctx,
+        dt,
+        engine.atmosphere.weather,
+        engine.atmosphere.getAmbientOverlay(Boolean(engine.tribulation.state?.active), map.id !== 'overworld')
+      );
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawWeatherAndAmbient(

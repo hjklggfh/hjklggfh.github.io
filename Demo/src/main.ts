@@ -77,35 +77,55 @@ function bootstrap(): void {
   });
 
   window.addEventListener('resize', () => renderer.resize());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      lastTime = performance.now();
+      renderer.resize();
+    } else if (ui && !ui.titleVisible) {
+      engine.saveNow();
+    }
+  });
   window.addEventListener('beforeunload', () => {
     if (ui && !ui.titleVisible) engine.saveNow();
   });
 
   let lastTime = performance.now();
+  let errorCooldown = 0;
   const loop = (now: number) => {
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    // 始终先调度下一帧，确保任何单帧偶发异常都不会永久杀停游戏主循环
+    requestAnimationFrame(loop);
+
+    const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
 
-    if (ui && !ui.titleVisible && !ui.activePanel) {
-      const move = input.getMoveVector();
-      engine.update(dt, move);
-      // 按住鼠标左键或移动端长按普攻键时流畅三段连击
-      if (input.mouseDown) {
-        engine.basicAttack(getAimFromScreen(input.mouseX, input.mouseY));
-      } else if (input.touchAttackHeld) {
-        engine.basicAttack();
+    try {
+      if (ui && !ui.titleVisible && !ui.activePanel) {
+        const move = input.getMoveVector();
+        engine.update(dt, move);
+        // 按住鼠标左键或移动端长按普攻键时流畅三段连击
+        if (input.mouseDown) {
+          engine.basicAttack(getAimFromScreen(input.mouseX, input.mouseY));
+        } else if (input.touchAttackHeld) {
+          engine.basicAttack();
+        }
+      } else if (ui?.titleVisible) {
+        // 标题背景实时流动青云灵谷天气与光影
+        engine.atmosphere.update(dt, 'qingyun', false);
       }
-    } else if (ui?.titleVisible) {
-      // 标题背景实时流动青云灵谷天气与光影
-      engine.atmosphere.update(dt, 'qingyun', false);
-    }
 
-    renderer.render(engine, dt, now / 1000);
-    if (ui && !ui.titleVisible) {
-      ui.syncHud(engine.getSnapshot(), now);
+      renderer.render(engine, dt, now / 1000);
+      if (ui && !ui.titleVisible) {
+        ui.syncHud(engine.getSnapshot(), now);
+      }
+    } catch (err) {
+      // 异常自愈：释放地形缓存并重整画布，绝不黑屏卡死
+      if (now - errorCooldown > 2500) {
+        errorCooldown = now;
+        console.error('[山海问道] 运行时已自动恢复:', err);
+        renderer.resetCache();
+        renderer.resize();
+      }
     }
-
-    requestAnimationFrame(loop);
   };
 
   requestAnimationFrame(loop);

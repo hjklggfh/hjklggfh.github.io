@@ -714,7 +714,12 @@ button {
   content: "";
   position: absolute;
   inset: 0;
-  background: rgba(6, 12, 14, 0.62);
+  background: rgba(6, 12, 14, 0.72);
+}
+
+.dock-btn.cooling .name,
+.dock-btn.cooling .sub {
+  opacity: 0.18;
 }
 
 .dock-btn .key {
@@ -881,7 +886,12 @@ button {
 }
 
 .tw-btn.cooling {
-  opacity: 0.65;
+  opacity: 0.85;
+}
+
+.tw-btn.cooling .nm,
+.tw-btn.cooling .ic {
+  opacity: 0.15;
 }
 
 .tw-btn.locked {

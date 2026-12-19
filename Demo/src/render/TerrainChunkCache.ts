@@ -1,9 +1,9 @@
 import { TILE_SIZE, TileType, type BiomeId, type MapId, type WorldMapData } from '../types/game';
 import { byteToBiomeId } from '../world/WorldGenerator';
 
-export const CHUNK_TILES = 16;
+export const CHUNK_TILES = 12;
 export const CHUNK_PX = CHUNK_TILES * TILE_SIZE;
-const SAMPLE_DIV = 4; // 176x176 连续有机水彩场，放大 4 倍平滑插值，彻底消灭方块马赛克
+const SAMPLE_DIV = 6; // 88x88 连续有机水彩场，平滑放大至 528x528，手机端单块生成提速 2.25x 且过渡更柔和
 const SAMPLE_W = CHUNK_PX / SAMPLE_DIV;
 
 function hash2(x: number, y: number): number {
@@ -94,40 +94,63 @@ function tileToRGB(tile: TileType, biome: BiomeId): RGB {
 
 export class TerrainChunkCache {
   private cache = new Map<string, HTMLCanvasElement>();
+  private pool: HTMLCanvasElement[] = [];
   private currentMapId: MapId | null = null;
-  private maxChunks = 36;
+  private maxChunks: number;
   private sampleCanvas: HTMLCanvasElement;
-  private sampleCtx: CanvasRenderingContext2D;
+  private sampleCtx: CanvasRenderingContext2D | null;
 
   constructor() {
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && /Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)));
+    // 移动端硬锁 10 块固定复用池（~11MB 显存封顶），桌面端 18 块，彻底杜绝 iOS/夸克等手机浏览器 Canvas 显存爆栈
+    this.maxChunks = isMobile ? 10 : 18;
     this.sampleCanvas = document.createElement('canvas');
     this.sampleCanvas.width = SAMPLE_W;
     this.sampleCanvas.height = SAMPLE_W;
-    this.sampleCtx = this.sampleCanvas.getContext('2d')!;
+    this.sampleCtx = this.sampleCanvas.getContext('2d');
   }
 
   clear(): void {
+    for (const c of this.cache.values()) {
+      this.pool.push(c);
+    }
     this.cache.clear();
   }
 
-  getChunk(map: WorldMapData, cx: number, cy: number): HTMLCanvasElement {
+  getChunk(map: WorldMapData, cx: number, cy: number): HTMLCanvasElement | null {
     if (this.currentMapId !== map.id) {
-      this.cache.clear();
+      this.clear();
       this.currentMapId = map.id;
     }
     const key = `${map.id}_${cx}_${cy}`;
     const existing = this.cache.get(key);
-    if (existing) return existing;
-
-    if (this.cache.size >= this.maxChunks) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest) this.cache.delete(oldest);
+    if (existing) {
+      // 刷新 LRU 热度：移到 Map 尾部
+      this.cache.delete(key);
+      this.cache.set(key, existing);
+      return existing;
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = CHUNK_PX;
-    canvas.height = CHUNK_PX;
-    const ctx = canvas.getContext('2d')!;
+    // 复用对象池或直接复用最久未用的离屏 canvas，零显存泄漏！
+    let canvas: HTMLCanvasElement | undefined = this.pool.pop();
+    if (!canvas && this.cache.size >= this.maxChunks) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey) {
+        canvas = this.cache.get(oldestKey);
+        this.cache.delete(oldestKey);
+      }
+    }
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.width = CHUNK_PX;
+      canvas.height = CHUNK_PX;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, CHUNK_PX, CHUNK_PX);
     this.renderChunk(ctx, map, cx, cy);
     this.cache.set(key, canvas);
     return canvas;
@@ -155,6 +178,14 @@ export class TerrainChunkCache {
     const endTy = Math.min(map.height, startTy + CHUNK_TILES);
 
     // 1. 像素级有机双线性融合水彩底图（彻底消除 44px 网格硬方块！）
+    if (!this.sampleCtx) {
+      this.sampleCtx = this.sampleCanvas.getContext('2d');
+    }
+    if (!this.sampleCtx) {
+      ctx.fillStyle = '#3d6b59';
+      ctx.fillRect(0, 0, CHUNK_PX, CHUNK_PX);
+      return;
+    }
     const img = this.sampleCtx.createImageData(SAMPLE_W, SAMPLE_W);
     const data = img.data;
 

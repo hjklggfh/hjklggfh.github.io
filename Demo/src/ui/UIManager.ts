@@ -547,6 +547,10 @@ export class UIManager {
     zone.addEventListener('pointercancel', (e) => {
       if (e.pointerId === pointerId) reset();
     });
+    window.addEventListener('blur', reset);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) reset();
+    });
   }
 
   enterPlayingState(): void {
